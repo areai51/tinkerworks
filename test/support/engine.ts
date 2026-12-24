@@ -10,7 +10,7 @@ import { type Engine, openEngine } from "../../src/engine/engine.ts";
 import { buildModels } from "../../src/engine/models.ts";
 import { localSandboxes } from "../../src/sandbox/local.ts";
 import type { SandboxProvider } from "../../src/sandbox/types.ts";
-import { Store } from "../../src/store.ts";
+import { type Change, Store } from "../../src/store.ts";
 import { type FakeReply, type FakeRequest, startFakeModel } from "./fake-model.ts";
 
 /** `workers` maps each name to its role; the one called `foreman` runs the blueprint. */
@@ -61,8 +61,10 @@ export async function startEngine(
 	const dataDir = await mkdtemp(join(tmpdir(), options.dirPrefix));
 	const world = { broken: false, factory: build(model.url), engine: undefined as unknown as Engine, store: undefined as unknown as Store };
 	const local = localSandboxes(dataDir);
-	const open = async () => {
+	/** `watch` sees every change from the first on, also those made while the engine opens. */
+	const open = async (watch?: (change: Change) => void) => {
 		world.store = new Store(join(dataDir, "factory.sqlite"));
+		if (watch) world.store.onChange(watch);
 		world.engine = await openEngine({
 			dataDir,
 			store: world.store,
@@ -101,11 +103,12 @@ export async function startEngine(
 
 /**
  * A cloud provider made of local folders, so a machine can be released or kept and its commands made to fail.
- * `before` runs ahead of every command; `reach` whenever the machine is connected to. Either may throw.
+ * `before` runs ahead of every command; `reach` whenever the machine is connected to; `destroy` as it is removed.
+ * Each may throw.
  */
 export async function fakeCloud(
 	t: TestContext,
-	hooks: { before?: (command: string, cwd: string) => void | Promise<void>; reach?: (cwd: string) => void } = {},
+	hooks: { before?: (command: string, cwd: string) => void | Promise<void>; reach?: (cwd: string) => void; destroy?: (cwd: string) => void | Promise<void> } = {},
 ) {
 	const folder = await mkdtemp(join(tmpdir(), "tw-cloud-"));
 	t.after(() => rm(folder, { recursive: true, force: true }));
@@ -115,7 +118,10 @@ export async function fakeCloud(
 		...local,
 		create: async (key, runner) => ({ ...(await local.create(key, runner)), provider: "instabox" }),
 		// The folder stays, so a test can look at what the machine held.
-		destroy: async (ref) => void released.push(ref.id),
+		destroy: async (ref) => {
+			released.push(ref.id);
+			await hooks.destroy?.(ref.cwd);
+		},
 		env: (ref, variables) => {
 			hooks.reach?.(ref.cwd);
 			const env = local.env(ref, variables) as ExecutionEnv;

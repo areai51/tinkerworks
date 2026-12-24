@@ -125,4 +125,65 @@ describe("branches", { concurrency: true }, () => {
 		assert.ok(files.includes('a"b\\c.txt'), "the name with a quote and a backslash");
 		assert.equal((await markedFiles(env, files)).length, 701);
 	});
+
+	/** Both branches change one line, so the merge commits the workspace as it finds it; `more` runs in the first. */
+	const clash = async (t: TestContext, more: string, seed = "true") => {
+		const made = await world(t);
+		made.sh(seed);
+		const fork = await made.fork(2);
+		made.sh(`echo left > early.txt; ${more}`, fork.copies[0]!);
+		made.sh("echo right > early.txt", fork.copies[1]!);
+		return { ...made, made: fork };
+	};
+
+	for (const [name, commit] of [["without", "true"], ["with", "git add .; git commit -qm a"]] as const) {
+		test(`a second merge takes a new repository ${name} a commit as the first did`, async (t) => {
+			const { cwd, env, envOf, made, read } = await clash(t, `mkdir -p app/lib; cd app; ${scaffold}; echo a > a.txt; ${commit}; cd lib; git init -q; echo l > l.txt`);
+			for (const _again of [1, 2]) {
+				assert.deepEqual(await mergeBranches(env, cwd, made, envOf), [{ file: "early.txt", branch: 2 }]);
+				assert.deepEqual([await read("app/a.txt"), await read("app/lib/l.txt")], ["a\n", "l\n"]);
+				assert.ok(existsSync(join(cwd, "app/.git/HEAD")) && existsSync(join(cwd, "app/lib/.git/HEAD")));
+			}
+		});
+	}
+
+	test("a second merge completes a repository that was only half copied", async (t) => {
+		const { cwd, env, envOf, made, sh, read } = await clash(t, `mkdir app; cd app; ${scaffold}; echo whole > a.txt; echo other > b.txt; git add .; git commit -qm a`);
+		sh("mkdir -p app; git init -q app; echo wh > app/a.txt");
+		assert.deepEqual(await mergeBranches(env, cwd, made, envOf), [{ file: "early.txt", branch: 2 }]);
+		assert.deepEqual([await read("app/a.txt"), await read("app/b.txt")], ["whole\n", "other\n"]);
+	});
+
+	for (const [name, other, expected] of [
+		["does not clash with its own edits", "true", []],
+		["clashes with another branch's edit inside", "echo theirs > site/app/more.txt", [{ file: "site", branch: 1 }]],
+	] as const) {
+		test(`a branch that makes a repository around a known one ${name}`, async (t) => {
+			const { cwd, env, envOf, sh, bases, read } = await world(t);
+			sh(`mkdir -p site/app; cd site/app; ${scaffold}; echo old > a.txt; git add .; git commit -qm a`);
+			const known = { ...bases, "site/app": sh("git rev-parse HEAD", join(cwd, "site/app")).trim() };
+			const made = await forkWorkspace(env, cwd, known, `${cwd}.branches/1`, 2);
+			sh(`cd site; ${scaffold}; echo new > app/a.txt; echo page > page.txt`, made.copies[0]!);
+			sh(other, made.copies[1]!);
+			assert.deepEqual(await mergeBranches(env, cwd, made, envOf), expected);
+			assert.equal(await read("site/app/a.txt"), "new\n");
+		});
+	}
+
+	test("a new repository is never copied through a link that leads out of the workspace", async (t) => {
+		const outside = await mkdtemp(join(tmpdir(), "tw-outside-"));
+		t.after(() => rm(outside, { recursive: true, force: true }));
+		const { cwd, env, envOf, sh, fork } = await world(t);
+		sh(`mkdir app; cd app; ${scaffold}; echo precious > mine.txt`, outside);
+		sh("mkdir x; echo keep > x/keep.txt");
+		const made = await fork(2);
+		sh(`rm -r x; ln -s '${outside}' x`, made.copies[0]!);
+		sh(`mkdir x/app; cd x/app; ${scaffold}; echo theirs > a.txt`, made.copies[1]!);
+		for (const _again of [1, 2]) {
+			const conflicts = await mergeBranches(env, cwd, made, envOf);
+			assert.ok(conflicts.some(({ file, branch }) => file === "x/app" && branch === 2), JSON.stringify(conflicts));
+			assert.ok(existsSync(join(outside, "app/mine.txt")) && existsSync(join(outside, "app/.git/HEAD")));
+			assert.ok(!existsSync(join(outside, "app/a.txt")));
+		}
+	});
 });

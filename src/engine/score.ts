@@ -3,7 +3,8 @@ import { configure, type ConversationId, defineTask, SubmissionSettled, type Tx 
 import type { Factory, Score, Scorer, StageSpec } from "../contracts.ts";
 import { type Host, rulesOf } from "./host.ts";
 import { modelRef } from "./models.ts";
-import { parseJson, scorePrompt } from "./prompts.ts";
+import { scorePrompt } from "./prompts.ts";
+import { parseJson } from "../text.ts";
 import { replyOf } from "./replies.ts";
 
 const SCORE_TRIES = 3;

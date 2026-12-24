@@ -10,9 +10,17 @@ import { EMPTY_TREE, gitCommand, initStore, must, repositoryFolders, run, scopeO
 export type Fork = { root: string; copies: string[]; repositories: { folder: string; store: string; base: string }[] };
 
 /** A file two branches changed in ways git cannot combine, and the copies that hold each side. */
-export type Conflict = { file: string; branch: number };
+export type Conflict = {
+	file: string;
+	branch: number;
+	/** This side exists only in its copy: saving its patch failed. */
+	unsaved?: true;
+};
 
 const IDENTITY = ["GIT_AUTHOR_NAME=TinkerWorks", "GIT_AUTHOR_EMAIL=factory@localhost", "GIT_COMMITTER_NAME=TinkerWorks", "GIT_COMMITTER_EMAIL=factory@localhost"];
+
+/** Fails unless the folder around "$2", or its closest part that exists, resolves to the same place below "$1". */
+const INSIDE = 'd=$(dirname "$2"); while [ ! -e "$d" ] && [ ! -L "$d" ]; do d=$(dirname "$d"); done; [ "$(cd "$d" && pwd -P)" = "$(cd "$1" && pwd -P)${d#"$1"}" ]';
 
 /**
  * Can run again after an interruption: it starts from nothing each time. `root` lies in `<cwd>.branches`, which holds
@@ -49,6 +57,14 @@ export async function mergeBranches(env: ExecutionEnv, cwd: string, fork: Fork, 
 	const conflicts: Conflict[] = [];
 	const known = fork.repositories.map((repository) => repository.folder);
 	const added = await Promise.all(fork.copies.map(async (copy) => (await repositoryFolders(await envOf(copy), {})).filter((folder) => !known.includes(folder))));
+	/** Whether the folder around `path` is really inside the workspace: a link could lead anywhere. */
+	const reaches = async (path: string) => (await run(env, ["sh", "-c", INSIDE, "inside", cwd, path], { timeout: 60 })).exitCode === 0;
+	// What an earlier run of this merge copied over is a repository the fork does not know: git would refuse it, or add
+	// it as a link. Without its `.git` it is untracked files like any others, which the reset removes.
+	for (const folder of new Set(added.flat())) {
+		const records = join(join(cwd, folder), ".git");
+		if (await reaches(records)) await must(env, ["rm", "-rf", records], 300);
+	}
 	for (const { folder, store, base } of fork.repositories) {
 		const tree = join(cwd, folder);
 		const git = (...args: string[]) => must(env, gitCommand(store, tree, args, IDENTITY), 300);
@@ -79,31 +95,32 @@ export async function mergeBranches(env: ExecutionEnv, cwd: string, fork: Fork, 
 			await git("commit", "-q", "--no-verify", "--allow-empty", "-m", `merge ${index + 1}, with conflicts`);
 		}
 	}
-	/**
-	 * Whether the merge changed something under `folder`. A branch's own commit leaves what lies under its new
-	 * repository as it was, so a change there is another branch's.
-	 */
-	const changed = async (folder: string) => {
+	/** Whether a branch other than `own` changed files under `folder`, which copying a repository there would undo. */
+	const changed = async (folder: string, own: number) => {
 		for (const repository of fork.repositories) {
 			// The known repositories inside the folder, and the closest one around it.
 			const inside = within(repository.folder, folder);
 			const around = within(folder, repository.folder) && !known.some((other) => other !== repository.folder && other.length > repository.folder.length && within(folder, other));
 			if (!inside && !around) continue;
 			const path = inside ? "." : folder.slice(repository.folder ? repository.folder.length + 1 : 0);
-			const command = gitCommand(repository.store, join(cwd, repository.folder), ["diff", "--quiet", "--no-ext-diff", repository.base, "HEAD", "--", `:(literal)${path}`]);
-			const { exitCode, output } = await run(env, command, { timeout: 300 });
-			if (exitCode === 1) return true;
-			if (exitCode !== 0) throw new Error(`Could not compare "${folder}" with the fork:\n${output.slice(-2_000)}`);
+			for (const other of fork.copies.keys()) {
+				if (other === own) continue;
+				const command = gitCommand(repository.store, join(cwd, repository.folder), ["diff", "--quiet", "--no-ext-diff", repository.base, `part-${other + 1}`, "--", `:(literal)${path}`]);
+				const { exitCode, output } = await run(env, command, { timeout: 300 });
+				if (exitCode === 1) return true;
+				if (exitCode !== 0) throw new Error(`Could not compare "${folder}" with the fork:\n${output.slice(-2_000)}`);
+			}
 		}
 		return false;
 	};
 	// A repository a branch made, such as a scaffolded app, comes over whole. That is a conflict when an earlier branch
-	// made one in the same place, or when others changed files there, which copying would undo.
+	// made one in the same place, when others changed files there, which copying would undo, or when a link is in the way.
 	for (const [index, folders] of added.entries()) {
 		for (const folder of folders.filter((one) => !folders.some((other) => other !== one && one.startsWith(`${other}/`)))) {
 			const target = join(cwd, folder);
 			const taken = added.slice(0, index).some((earlier) => earlier.some((other) => within(folder, other) || within(other, folder)));
-			if (taken || (await changed(folder))) conflicts.push({ file: folder, branch: index + 1 });
+			// The workspace itself has no folder around it to check.
+			if (taken || (await changed(folder, index)) || (folder !== "" && !(await reaches(target)))) conflicts.push({ file: folder, branch: index + 1 });
 			else await must(env, ["sh", "-c", 'rm -rf "$2" && mkdir -p "$(dirname "$2")" && cp -Rp "$1" "$2"', "copy", join(fork.copies[index]!, folder), target], 600);
 		}
 	}

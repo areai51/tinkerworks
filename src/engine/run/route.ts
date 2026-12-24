@@ -1,7 +1,8 @@
 import { message } from "../../errors.ts";
 import type { SandboxRef } from "../../sandbox/types.ts";
 import { follow, type Junction, resolve } from "../blueprint.ts";
-import { parseJson, routePrompt } from "../prompts.ts";
+import { routePrompt } from "../prompts.ts";
+import { parseJson } from "../../text.ts";
 import { prepareWorkspace } from "../workspace.ts";
 import { type At, base, type State, visitId } from "./state.ts";
 import { ask, ASK_TRIES, fail, go, reply, take, type Turn } from "./turn.ts";

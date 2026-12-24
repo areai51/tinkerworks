@@ -26,16 +26,6 @@ export const go = ({ runtime, context }: Turn, checkpoint: State) => runtime.com
 
 export const fail = (turn: Turn, state: State, error: string) => go(turn, { ...base(state), phase: "finish", error });
 
-/** Ends the work without its machine, which stays because it holds the only copy. Nothing is collected. */
-export const strand = (turn: Turn, state: State, why: string) => {
-	const { sandbox, ...rest } = base(state);
-	// So that a fault from here on does not release it after all.
-	if (!turn.input.branch) turn.host.store.patch("run", turn.input.taskId, { sandbox: undefined });
-	const where = `It is still in the ${sandbox!.provider} sandbox ${sandbox!.id}`;
-	// Said once, though every level that divided passes it on.
-	return go(turn, { ...rest, phase: "finish", error: why.includes(where) ? why : `${why}\n${where}` });
-};
-
 /** The conversation of a worker in this task, created on first use: stages of one worker share it. */
 export const seat = async ({ runtime, context, factory, task }: Turn, name: string, sandbox: SandboxRef | undefined) => {
 	const known = await runtime.memo<ConversationId>(`seat:${name}`, context);

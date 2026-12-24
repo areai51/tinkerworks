@@ -25,7 +25,7 @@ interface Kinds {
 	release: { id: string; ref: SandboxRef; done: boolean };
 }
 
-/** `sandbox` and `bases` let the machine of a task that faults be cleared up: its checkpoint is out of reach then. */
+/** `sandbox` and `bases` say how to take the work out of the machine once the task is over, whatever way it ended. */
 export interface RunRecord {
 	id: string;
 	taskId: string;
@@ -33,6 +33,8 @@ export interface RunRecord {
 	harnessTaskId: number;
 	sandbox?: SandboxRef;
 	bases?: Record<string, string>;
+	/** Why the machine holds the only copy of some work. Set on the record of the task, and never cleared. */
+	stranded?: string;
 }
 
 type Row = { data: string };
