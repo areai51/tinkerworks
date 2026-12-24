@@ -7,10 +7,11 @@ import { bodyLimit } from "hono/body-limit";
 import { getCookie, setCookie } from "hono/cookie";
 import { secureHeaders } from "hono/secure-headers";
 import { streamSSE } from "hono/streaming";
-import type { FactoryView, Overview, TaskDetail, TaskStatus, ValidatorMode } from "../contracts.ts";
+import type { FactoryView, ValidatorMode } from "../contracts.ts";
 import { UserError } from "../errors.ts";
 import { BadPathError, ConflictError, InvalidFactoryError, readFactoryFile } from "../factory/files.ts";
 import type { App } from "./app.ts";
+import { overview, taskDetail } from "./views.ts";
 
 const COOKIE = "tinkerworks";
 const WEB = fileURLToPath(new URL("../../dist/web", import.meta.url));
@@ -109,25 +110,7 @@ export function createHttp(app: App, { token, log, publicUrl, loopback }: HttpOp
 
 	// ---- work
 
-	http.get("/api/overview", (c) => {
-		const loaded = app.loaded();
-		const factory = loaded.factory ?? app.good();
-		const tasks = store.list("task");
-		const counts: Record<TaskStatus, number> = { queued: 0, running: 0, waiting: 0, done: 0, failed: 0, cancelled: 0 };
-		for (const task of tasks) counts[task.status]++;
-		const view: Overview = {
-			name: factory?.name ?? "TinkerWorks",
-			...(factory?.description && { description: factory.description }),
-			healthy: loaded.factory !== undefined,
-			issues: loaded.issues,
-			paused: engine.paused(),
-			counts,
-			openGates: store.list("gate").filter((gate) => gate.status === "open"),
-			tasks: tasks.reverse().slice(0, 50),
-			openFindings: store.list("finding").filter((finding) => finding.status === "open").length,
-		};
-		return c.json(view);
-	});
+	http.get("/api/overview", (c) => c.json(overview(app)));
 
 	http.post("/api/tasks", async (c) => {
 		const { title, prompt } = await body(c);
@@ -137,16 +120,7 @@ export function createHttp(app: App, { token, log, publicUrl, loopback }: HttpOp
 		const id = c.req.param("id");
 		const task = store.get("task", id);
 		if (!task) throw new UserError(404, "There is no such task");
-		const view: TaskDetail = {
-			task,
-			stageRuns: store.list("stageRun", id),
-			checks: store.list("check", id),
-			scores: store.list("score", id),
-			gates: store.list("gate", id),
-			stages: app.stagesOf(id),
-			hasPatch: (await engine.readPatch(id)) !== "",
-		};
-		return c.json(view);
+		return c.json(await taskDetail(app, task));
 	});
 	http.get("/api/tasks/:id/patch", async (c) => {
 		const id = c.req.param("id");
