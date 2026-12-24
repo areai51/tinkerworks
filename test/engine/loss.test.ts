@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readdir } from "node:fs/promises";
 import { describe, test, type TestContext } from "node:test";
-import type { Factory, StageSpec, Validator } from "../../src/contracts.ts";
+import type { Factory, StageSpec, Task, Validator } from "../../src/contracts.ts";
 import { fakeCloud, startEngine, testFactory } from "../support/engine.ts";
 import type { FakeReply, FakeRequest } from "../support/fake-model.ts";
 
@@ -255,5 +255,64 @@ describe("nothing is lost", { concurrency: true }, () => {
 		await until("the first piece", () => world.store.list("stageRun", id).some((run) => run.part === "i1" && run.status === "done"));
 		await world.engine.cancel(id);
 		assert.match(await world.engine.readPatch(id), /i1\.txt/);
+	});
+
+	/** Cancelling must not cost the only copy: the machine stays, and the task says where it is. */
+	const keptOnCancel = ({ world, released }: Awaited<ReturnType<typeof setup>>, task: Task) => {
+		assert.equal(task.status, "cancelled");
+		assert.match(task.result!, new RegExp(`still in the instabox sandbox ${task.id}`));
+		assert.deepEqual(released, []);
+		assert.equal(unfinished(world.store.list("stageRun", task.id)), 0);
+	};
+
+	for (const [name, stages, broken] of [
+		["the open parallel stage", flat, /--git-dir=\S+\.branches\/\d+\/store-/],
+		["a nested parallel stage", nested, /--git-dir=\S+\.branches\/\d+\/\d+\.branches\/\d+\/store-/],
+	] as const) {
+		test(`cancelling keeps the machine when ${name} cannot be merged`, async (t) => {
+			const held = hold(t);
+			const started = await setup(
+				t,
+				async ({ last, toolResults }) => {
+					if (isSplit(last)) return last.includes("# Stage: inner") ? parts("i1", "i2") : parts("a", "b");
+					const part = partIn(last);
+					if (part === "b" || part === "i2") await held;
+					return part && toolResults.length === 0 ? bash(`echo ${part} > ${part}.txt`) : "ok";
+				},
+				[...stages],
+				{
+					before: (command) => {
+						if (command.includes("branch-index") && command.includes("read-tree") && broken.test(command)) throw new Error("connection lost");
+					},
+				},
+			);
+			const { world, until } = started;
+			const { id } = world.engine.create({ prompt: "Go" });
+			await until("the first piece", () => world.store.list("stageRun", id).some((run) => (run.part === "a" || run.part === "i1") && run.status === "done"));
+			keptOnCancel(started, await world.engine.cancel(id));
+		});
+	}
+
+	test("cancelling keeps the machine when the work cannot be collected", async (t) => {
+		const held = hold(t);
+		let working = false;
+		const started = await setup(
+			t,
+			async ({ toolResults }) => {
+				if (toolResults.length === 0) return bash("echo work > work.txt");
+				working = true;
+				await held;
+				return "ok";
+			},
+			[leaf("code", end)],
+			{
+				before: (command) => {
+					if (command.includes("tw-patch-")) throw new Error("connection lost");
+				},
+			},
+		);
+		const { id } = started.world.engine.create({ prompt: "Go" });
+		await started.until("the work", () => working);
+		keptOnCancel(started, await started.world.engine.cancel(id));
 	});
 });

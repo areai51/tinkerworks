@@ -54,6 +54,7 @@ export async function startEngine(
 		stopWhenIdle?: boolean;
 		cloud?: SandboxProvider;
 		secrets?: Record<string, string>;
+		redact?: (text: string) => string;
 	},
 ) {
 	const model = await startFakeModel(reply);
@@ -68,7 +69,7 @@ export async function startEngine(
 			sandboxes: { local, instabox: options.cloud ?? local, boat: local, cloudflare: local },
 			factory: () => (world.broken ? undefined : world.factory),
 			lastGood: () => world.factory,
-			redact: (text) => text,
+			redact: options.redact ?? ((text) => text),
 			models: () => buildModels(world.factory.settings.providers),
 			secret: (name) => options.secrets?.[name],
 		});
