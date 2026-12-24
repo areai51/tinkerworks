@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
+import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { Factory, StageSpec } from "../../src/contracts.ts";
 import { type Engine, openEngine } from "../../src/engine/engine.ts";
 import { buildModels } from "../../src/engine/models.ts";
@@ -95,4 +96,35 @@ export async function startEngine(
 	};
 	const ended = (id: string) => until(`task ${id} to end`, () => { const task = world.store.get("task", id)!; return task.finishedAt !== undefined && task; });
 	return { world, model, dataDir, until, ended, open, close };
+}
+
+/**
+ * A cloud provider made of local folders, so a machine can be released or kept and its commands made to fail.
+ * `before` runs ahead of every command; `reach` whenever the machine is connected to. Either may throw.
+ */
+export async function fakeCloud(
+	t: TestContext,
+	hooks: { before?: (command: string, cwd: string) => void | Promise<void>; reach?: (cwd: string) => void } = {},
+) {
+	const folder = await mkdtemp(join(tmpdir(), "tw-cloud-"));
+	t.after(() => rm(folder, { recursive: true, force: true }));
+	const local = localSandboxes(folder);
+	const released: string[] = [];
+	const provider: SandboxProvider = {
+		...local,
+		create: async (key, runner) => ({ ...(await local.create(key, runner)), provider: "instabox" }),
+		// The folder stays, so a test can look at what the machine held.
+		destroy: async (ref) => void released.push(ref.id),
+		env: (ref, variables) => {
+			hooks.reach?.(ref.cwd);
+			const env = local.env(ref, variables) as ExecutionEnv;
+			const exec = env.exec.bind(env);
+			env.exec = async (command, options, context) => {
+				await hooks.before?.(typeof command === "string" ? command : command.join(" "), ref.cwd);
+				return exec(command, options, context);
+			};
+			return env;
+		},
+	};
+	return { provider, released, workspace: (id: string, path = "") => join(folder, "workspaces", id, path) };
 }

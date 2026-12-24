@@ -24,11 +24,14 @@ interface Kinds {
 	release: { id: string; ref: SandboxRef; done: boolean };
 }
 
+/** `sandbox` and `bases` let the machine of a task that faults be cleared up: its checkpoint is out of reach then. */
 export interface RunRecord {
 	id: string;
 	taskId: string;
 	conversationId: number;
 	harnessTaskId: number;
+	sandbox?: SandboxRef;
+	bases?: Record<string, string>;
 }
 
 type Row = { data: string };

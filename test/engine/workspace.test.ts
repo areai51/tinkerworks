@@ -43,6 +43,19 @@ describe("workspace", { concurrency: true }, () => {
 		assert.ok(!patch.includes("node_modules"));
 	});
 
+	test("a repository or submodule that setup brought is not the task's work", async (t) => {
+		const { folder, env, sh } = await workspace(t);
+		const source = join(folder, "source");
+		sh(`git init -q ${source} && cd ${source} && ${identity} && echo third-party > lib.js && git add . && git commit -qm lib`, folder);
+		const bases = await prepareWorkspace(env, env, [], [`git clone -q ${source} vendor/dep`, `git -c protocol.file.allow=always submodule add -q ${source} mod`], false);
+		assert.doesNotMatch(await workspacePatch(env, bases), /third-party/);
+		sh("echo ours >> vendor/dep/lib.js && echo ours >> mod/lib.js");
+		const patch = await workspacePatch(env, bases);
+		assert.match(patch, /b\/vendor\/dep\/lib\.js[^]*\+ours/);
+		assert.match(patch, /b\/mod\/lib\.js[^]*\+ours/);
+		assert.doesNotMatch(patch, /\+third-party/);
+	});
+
 	test("work cannot hide itself from the patch", async (t) => {
 		const { env, sh, cwd } = await workspace(t);
 		await prepareWorkspace(env, env, [], [], false);

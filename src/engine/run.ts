@@ -73,6 +73,7 @@ export const GateAnswer = defineSignal({ name: "tw.gate-answer", version: 1, sch
 
 const MAX_TURNS = 200;
 const ASK_TRIES = 3;
+const MERGE_TRIES = 3;
 const PAUSE_POLL_MS = 2_000;
 /** Between what the branches reported and what the worker of the parallel stage did about the merged result. */
 const AFTER_MERGE = "\n\n### After merging\n";
@@ -234,6 +235,19 @@ export function createTasks(host: Host) {
 		store.patch("task", input.taskId, { costUsd: spent.reduce((sum, line) => sum + line.costUsd, 0), tokens: spent.reduce((sum, line) => sum + line.tokens, 0) });
 	};
 
+	const record = (runtime: Runtime, taskId: string, found: { sandbox: SandboxRef; bases?: Record<string, string> }) =>
+		store.put("run", { id: taskId, taskId, conversationId: runtime.conversationId as number, harnessTaskId: runtime.taskId as number, ...found });
+
+	/** Ends the work without its machine, which stays because it holds the only copy. Nothing is collected. */
+	const strand = (runtime: Runtime, input: Input, state: State, why: string, context: Context) => {
+		const { sandbox, ...rest } = base(state);
+		// So that a fault from here on does not release it after all.
+		if (!input.branch) store.patch("run", input.taskId, { sandbox: undefined });
+		const where = `It is still in the ${sandbox!.provider} sandbox ${sandbox!.id}`;
+		// Said once, though every level that divided passes it on.
+		return go(runtime, { ...rest, phase: "finish", error: why.includes(where) ? why : `${why}\n${where}` }, context);
+	};
+
 	const openGate = async (
 		runtime: Runtime,
 		state: Extract<State, { stage: string; attempt: number }>,
@@ -307,6 +321,17 @@ export function createTasks(host: Host) {
 		return mergeBranches(await host.sandboxEnv(sandbox, []), sandbox.cwd, state.fork, async (cwd) => host.sandboxEnv({ ...sandbox, cwd }, []));
 	};
 
+	/** A merge starts over each time, so a passing fault of the machine or its connection costs nothing. */
+	const mergeAgain = async (runtime: Runtime, state: Extract<State, { phase: "join" }>) => {
+		for (let tries = 1; ; tries++) {
+			try {
+				return await merge(state);
+			} catch (error) {
+				if (runtime.signal.aborted || tries === MERGE_TRIES) throw error;
+			}
+		}
+	};
+
 	const RunTask = defineTask<Input, State, null>({
 		name: "tw.run",
 		version: 1,
@@ -330,6 +355,7 @@ export function createTasks(host: Host) {
 					const runner = foreman.runner === undefined ? undefined : factory.runners[foreman.runner];
 					if (!runner) throw new Error("The foreman has no runner, so there is nowhere to work");
 					sandbox = await host.createSandbox(task, runner);
+					record(runtime, task.id, { sandbox });
 					const secrets = [...new Set(Object.values(factory.workers).flatMap((worker) => worker.secrets))];
 					const token = secrets.includes("GITHUB_TOKEN") && host.hasSecret("GITHUB_TOKEN");
 					const env = await host.sandboxEnv(sandbox, []);
@@ -339,6 +365,7 @@ export function createTasks(host: Host) {
 					if (runtime.signal.aborted) throw error;
 					return fail(runtime, { ...state, ...(sandbox && { sandbox }) }, `Could not prepare the workspace: ${message(error)}`, context);
 				}
+				record(runtime, task.id, { sandbox, bases });
 				const ready: State = { ...state, sandbox, bases };
 				if (task.entryStage === undefined) return go(runtime, { ...base(ready), phase: "route", junction: { at: "start" } }, context);
 				const step = follow(factory.blueprint, { at: "start" }, task.entryStage);
@@ -452,32 +479,44 @@ export function createTasks(host: Host) {
 				const state = run.state.checkpoint;
 				const id = visitId(run.input, state.visit);
 				const outcomes = await runtime.outcomes(state.tasks, context);
-				const broken = outcomes.findIndex((outcome) => outcome.status === "failed");
+				// The cause is the branch that broke, not one that was stopped because of it.
+				const broken = outcomes.findIndex((outcome) => outcome.status !== "completed" && outcome.status !== "aborted");
 				const failed = broken !== -1 ? broken : outcomes.findIndex((outcome) => outcome.status !== "completed");
 				let conflicts: Conflict[];
 				try {
 					// Also when a branch failed: the patch then holds what the others got done.
-					conflicts = await merge(state);
+					conflicts = await mergeAgain(runtime, state);
 				} catch (error) {
 					if (runtime.signal.aborted) throw error;
-					return fail(runtime, state, `Could not merge the branches. Their work is still in ${state.fork.root}: ${message(error)}`, context);
+					return strand(runtime, run.input, state, `Could not merge the branches, whose copies are in ${state.fork.root}: ${message(error)}`, context);
 				}
+				const paths = state.parts.map((_part, index) => branchPath(run.input.branch, state.visit, index));
 				const runs = store.list("stageRun", task.id);
-				const reports = state.parts.map((part, index) => {
-					const path = branchPath(run.input.branch, state.visit, index);
-					return `### ${part.title}\n${runs.filter((visit) => visit.branch === path && visit.output !== undefined).at(-1)?.output ?? "(no result)"}`;
-				});
-				store.patch("stageRun", id, { status: "checking", output: reports.join("\n\n") });
+				const reports = state.parts.map(
+					(part, index) => `### ${part.title}\n${runs.filter((visit) => visit.branch === paths[index] && visit.output !== undefined).at(-1)?.output ?? "(no result)"}`,
+				);
+				// A branch that died without ending its records. One still "branching" has copies nobody has merged.
+				let stranded = false;
+				for (const [index, path] of paths.entries()) {
+					const inside = store.list("stageRun", task.id).filter((visit) => within(visit.branch, path));
+					stranded ||= inside.some((visit) => visit.status === "branching");
+					const status = outcomes[index]!.status === "aborted" ? "cancelled" : "failed";
+					for (const visit of inside) {
+						if (visit.finishedAt === undefined) store.put("stageRun", { ...visit, status, finishedAt: Date.now() });
+						for (const gate of store.list("gate", task.id)) if (gate.status === "open" && gate.stageRunId === visit.id) store.put("gate", { ...gate, status: "cancelled" });
+					}
+				}
+				// A stranded branch stays "branching", which tells the task that divided it.
+				if (!stranded || !run.input.branch) store.patch("stageRun", id, { status: "checking", output: reports.join("\n\n") });
 				refresh(task.id);
+				let failure: string | undefined;
 				if (failed !== -1) {
 					const outcome = outcomes[failed]!;
-					const reason = outcome.status === "failed" ? outcome.error.message : "it was stopped";
-					return fail(runtime, state, `The part "${state.parts[failed]!.title}" failed: ${reason}`, context);
+					const reason = "error" in outcome && outcome.error ? outcome.error.message : outcome.status === "orphaned" ? outcome.reason : "it was stopped";
+					failure = `The part "${state.parts[failed]!.title}" failed: ${reason}`;
 				}
-				// With conflicts the copies stay, because they hold each side.
-				if (conflicts.length === 0) {
-					await must(await host.sandboxEnv(state.sandbox!, []), ["rm", "-rf", state.fork.root], 300).catch((error: unknown) => runtime.report(error));
-				}
+				if (stranded) return strand(runtime, run.input, state, failure ?? "A part could not merge its own parts", context);
+				if (failure !== undefined) return fail(runtime, state, failure, context);
 				await go(runtime, { ...base(state), ...(conflicts.length > 0 && { conflicts }), phase: "check", stage: state.stage, attempt: 1 }, context);
 			},
 
@@ -647,7 +686,8 @@ export function createTasks(host: Host) {
 				const state = run.state.checkpoint;
 				const { error, sandbox } = state;
 				const last = own(run.input).at(-1);
-				if (error && last && last.status !== "done") store.patch("stageRun", last.id, { status: "failed", finishedAt: Date.now() });
+				// A branch without its machine could not merge: see `join`.
+				if (error && last && last.status !== "done" && !(run.input.branch && !sandbox)) store.patch("stageRun", last.id, { status: "failed", finishedAt: Date.now() });
 				if (run.input.branch) {
 					// Its files stay where they are: the task that divided merges them.
 					cancelGates(run.input);
@@ -670,7 +710,7 @@ export function createTasks(host: Host) {
 					// Stored before the sandbox goes, so a crash in between does not look for work in a sandbox that is gone.
 					return go(runtime, { ...state, collected: true }, context);
 				}
-				// Copies kept to resolve a clash. After a failure they may hold the only trace of a part.
+				// The copies of the last parallel stage. After a failure they may hold the only trace of a part.
 				if (sandbox && !error) {
 					await must(await host.sandboxEnv(sandbox, []), ["rm", "-rf", `${sandbox.cwd}.branches`], 300).catch((failure: unknown) => runtime.report(failure));
 				}
@@ -694,8 +734,18 @@ export function createTasks(host: Host) {
 			const { task, factory } = load(taskId);
 			const report = (error: unknown) => runtime.report(error);
 			if (run.input.branch) {
+				// Its own branches are done by now, as abort runs bottom-up; their work goes into its copy before that is merged.
+				let unmerged = false;
+				if (state.phase === "join") {
+					await mergeAgain(runtime, state).catch((error: unknown) => {
+						unmerged = true;
+						report(error);
+					});
+				}
 				cancelGates(run.input);
-				for (const visit of own(run.input)) if (visit.finishedAt === undefined) store.put("stageRun", { ...visit, status: "cancelled", finishedAt: Date.now() });
+				for (const visit of own(run.input)) {
+					if (visit.finishedAt === undefined && !(unmerged && visit.status === "branching")) store.put("stageRun", { ...visit, status: "cancelled", finishedAt: Date.now() });
+				}
 				await account(runtime, run.input, factory, state.visit, context).catch(report);
 				return runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context);
 			}
@@ -740,10 +790,17 @@ export function createTasks(host: Host) {
 	const mergeCheck = async (task: Task, state: Extract<State, { phase: "check" }>, id: string): Promise<CheckResult[]> => {
 		if (!state.conflicts?.length || !state.sandbox) return [];
 		const started = Date.now();
-		const env = await host.sandboxEnv(state.sandbox, []);
 		const files = state.conflicts.map((conflict) => conflict.file);
-		// A deleted or binary file holds no markers, so the first look always sends the work back.
-		const left = state.attempt === 1 ? files : await markedFiles(env, files);
+		let result: Pick<CheckResult, "outcome" | "output">;
+		try {
+			const env = await host.sandboxEnv(state.sandbox, []);
+			// A deleted or binary file holds no markers, so the first look always sends the work back.
+			const left = state.attempt === 1 ? files : await markedFiles(env, files);
+			const report = () => conflictReport(state.conflicts!.filter((conflict) => left.includes(conflict.file)), `${state.sandbox!.cwd}.branches/${state.visit}`);
+			result = left.length > 0 ? { outcome: "fail", output: report() } : { outcome: "pass", output: "" };
+		} catch (error) {
+			result = { outcome: "error", output: String(error) };
+		}
 		return [
 			store.put("check", {
 				id: `${id}.${state.attempt}.merge conflicts`,
@@ -753,8 +810,7 @@ export function createTasks(host: Host) {
 				validator: "merge conflicts",
 				mode: "blocking",
 				attempt: state.attempt,
-				outcome: left.length > 0 ? "fail" : "pass",
-				output: left.length > 0 ? conflictReport(state.conflicts.filter((conflict) => left.includes(conflict.file)), `${state.sandbox.cwd}.branches/${state.visit}`) : "",
+				...result,
 				durationMs: Date.now() - started,
 				at: Date.now(),
 			}),
