@@ -28,3 +28,5 @@ export const count = (n: number) => n.toLocaleString("en-US");
 export const percent = (share: number) => `${Math.round(share * 100)}%`;
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+export const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);

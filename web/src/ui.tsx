@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ComponentProps, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { errorText } from "./api.ts";
 import type { Resource } from "./live.ts";
 
@@ -58,8 +58,11 @@ const statuses: Record<string, [IconName, Tone, string]> = {
 	rejected: ["cancelled", "quiet", "Rejected"],
 };
 
+/** Icon, tone and word for a state; one the table does not know shows as itself. */
+export const statusOf = (value: string): [IconName, Tone, string] => statuses[value] ?? ["info", "quiet", value];
+
 export function Status({ value, label }: { value: string; label?: string }) {
-	const [icon, tone, text] = statuses[value] ?? ["info", "quiet", value];
+	const [icon, tone, text] = statusOf(value);
 	return <Tag tone={tone} icon={icon} text={label ?? text} />;
 }
 
@@ -73,6 +76,7 @@ export function Tag({ tone, icon, text }: { tone: Tone; icon: IconName; text: st
 }
 
 export function ErrorNote({ error, retry }: { error: unknown; retry?: () => void }) {
+	if (error === undefined) return null;
 	return (
 		<div className="notice bad" role="alert">
 			<p>{errorText(error)}</p>
@@ -109,6 +113,48 @@ export function Loaded<T>({ resource, children }: { resource: Resource<T>; child
 
 export function Empty({ children }: { children: ReactNode }) {
 	return <p className="empty">{children}</p>;
+}
+
+/** Term and value pairs; a pair without a value is left out. */
+export function Facts({ facts, label }: { facts: [string, string | number | undefined][]; label?: string }) {
+	return (
+		<dl className="facts" aria-label={label}>
+			{facts.map(
+				([term, value]) =>
+					value !== undefined &&
+					value !== "" && (
+						<div key={term}>
+							<dt>{term}</dt>
+							<dd>{value}</dd>
+						</div>
+					),
+			)}
+		</dl>
+	);
+}
+
+export function Code({ label, text }: { label: string; text: string }) {
+	return (
+		// A scrollable code box has to be reachable by keyboard.
+		<div className="code" tabIndex={0} role="group" aria-label={label}>
+			{text}
+		</div>
+	);
+}
+
+/** One of an action's writes: all wait while any is in flight, and the running one says so. */
+export function ActionButton({
+	action,
+	name,
+	busy,
+	children,
+	...button
+}: Omit<ComponentProps<"button">, "type" | "disabled"> & { action: { busy: string | undefined }; name: string; busy: string }) {
+	return (
+		<button type="button" disabled={action.busy !== undefined} {...button}>
+			{action.busy === name ? busy : children}
+		</button>
+	);
 }
 
 /** Plain text from a model or tool. Long text starts collapsed; all of it is one tap away. */
@@ -180,22 +226,4 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
 			{children}
 		</dialog>
 	);
-}
-
-/** Run a write, tracking that it is in flight and why it failed. */
-export function useAction() {
-	const [busy, setBusy] = useState<string>();
-	const [error, setError] = useState<unknown>();
-	const run = async (name: string, work: () => Promise<unknown>) => {
-		setBusy(name);
-		setError(undefined);
-		try {
-			await work();
-		} catch (failure) {
-			setError(failure);
-		} finally {
-			setBusy(undefined);
-		}
-	};
-	return { busy, error, run };
 }

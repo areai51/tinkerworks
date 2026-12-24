@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import type { Gate } from "../../src/contracts.ts";
 import { ApiError, api, errorText } from "./api.ts";
-import { ago } from "./format.ts";
+import { ago, capitalize } from "./format.ts";
 import { refreshAll } from "./live.ts";
 import { href } from "./router.ts";
 import { LongText } from "./ui.tsx";
@@ -32,8 +32,6 @@ export function useGates(open: Gate[]) {
 		},
 	};
 }
-
-const choiceLabel = (choice: string) => choice.charAt(0).toUpperCase() + choice.slice(1);
 
 export function GateCard({
 	gate,
@@ -129,7 +127,7 @@ export function GateCard({
 									disabled={sending !== undefined}
 									onClick={() => void send(choice)}
 								>
-									{sending === choice ? "Sending…" : choiceLabel(choice)}
+									{sending === choice ? "Sending…" : capitalize(choice)}
 								</button>
 							))}
 						</div>
