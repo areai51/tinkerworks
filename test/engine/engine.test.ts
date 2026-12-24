@@ -1,89 +1,25 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test, type TestContext } from "node:test";
 import type { Factory, StageSpec, Validator } from "../../src/contracts.ts";
-import { type Engine, openEngine } from "../../src/engine/engine.ts";
-import { buildModels } from "../../src/engine/models.ts";
 import { localSandboxes } from "../../src/sandbox/local.ts";
 import type { SandboxProvider } from "../../src/sandbox/types.ts";
-import { Store } from "../../src/store.ts";
-import { type FakeReply, type FakeRequest, startFakeModel } from "../support/fake-model.ts";
+import { startEngine, testFactory } from "../support/engine.ts";
+import type { FakeReply, FakeRequest } from "../support/fake-model.ts";
 
 const stage = (name: string, worker: string, to: StageSpec["to"], more: Partial<StageSpec> = {}): StageSpec => ({ name, worker, prompt: `Do ${name}`, gates: [], to, ...more });
 
-function makeFactory(url: string, stages: StageSpec[], more: Partial<Factory> = {}): Factory {
-	const worker = (name: string, role: string) => ({ name, role, model: "fake/model", runner: "here", secrets: [], prompt: `You are ${name}.`, skills: {} });
-	return {
-		root: "/nowhere",
-		revision: "r1",
-		name: "Test",
-		repositories: [],
-		blueprint: { worker: "foreman", start: [{ stage: stages[0]!.name }], stages: Object.fromEntries(stages.map((item) => [item.name, item])) },
-		workers: { foreman: worker("foreman", "foreman"), builder: worker("builder", "implement") },
-		runners: { here: { name: "here", provider: "local", setupCommands: [] } },
-		scorers: {},
-		automations: {},
-		validators: {},
-		settings: {
-			providers: [{ id: "fake", baseUrl: url, api: "openai-completions", models: [{ id: "model", contextWindow: 100_000, maxTokens: 4_000 }] }],
-			maxActiveTasks: 2,
-			maxFixAttempts: 2,
-			maxStageVisits: 6,
-			improveModel: "fake/model",
-		},
-		...more,
-	};
-}
+const makeFactory = (url: string, stages: StageSpec[], more: Partial<Factory> = {}): Factory =>
+	testFactory(url, { start: stages[0]!.name, stages, workers: { foreman: "foreman", builder: "implement" }, maxStageVisits: 6 }, more);
 
 const validator = (script: string, mode: Validator["mode"] = "blocking"): Validator => ({
 	slug: "has-file", description: "", stages: ["build"], mode, origin: "human", timeoutSeconds: 10, script, fixtures: { good: {}, bad: {} },
 });
 
-async function setup(t: TestContext, reply: (request: FakeRequest) => FakeReply | Promise<FakeReply>, build: (url: string) => Factory, more: { cloud?: SandboxProvider; secrets?: Record<string, string> } = {}) {
-	const model = await startFakeModel(reply);
-	const dataDir = await mkdtemp(join(tmpdir(), "tw-engine-"));
-	const world = { broken: false, factory: build(model.url), engine: undefined as unknown as Engine, store: undefined as unknown as Store };
-	const local = localSandboxes(dataDir);
-	const open = async () => {
-		world.store = new Store(join(dataDir, "factory.sqlite"));
-		world.engine = await openEngine({
-			dataDir,
-			store: world.store,
-			sandboxes: { local, instabox: more.cloud ?? local, boat: local, cloudflare: local } as Record<string, SandboxProvider> as never,
-			factory: () => (world.broken ? undefined : world.factory),
-			lastGood: () => world.factory,
-			redact: (text) => text,
-			models: () => buildModels(world.factory.settings.providers),
-			secret: (name) => more.secrets?.[name],
-		});
-	};
-	const close = async () => {
-		await world.engine.close();
-		world.store.close();
-	};
-	await open();
-	t.after(async () => {
-		await close();
-		await model.close();
-		await rm(dataDir, { recursive: true, force: true });
-	});
-	/** Gives up as soon as every task has ended: nothing more can happen then, apart from scoring. */
-	const until = async <T>(what: string, probe: () => T | undefined | false): Promise<T> => {
-		let idle = 0;
-		for (const start = Date.now(); Date.now() - start < 10_000 && idle < 100; ) {
-			const value = probe();
-			if (value) return value;
-			idle = world.store.list("task").every((task) => task.finishedAt !== undefined) ? idle + 1 : 0;
-			await new Promise((resolve) => setTimeout(resolve, 15));
-		}
-		assert.fail(`Timed out waiting for ${what}: ${JSON.stringify({ tasks: world.store.list("task"), runs: world.store.list("stageRun"), gates: world.store.list("gate") }, null, 1)}`);
-	};
-	const ended = (id: string) => until(`task ${id} to end`, () => { const task = world.store.get("task", id)!; return task.finishedAt !== undefined && task; });
-	return { world, model, dataDir, until, ended, open, close };
-}
+const setup = (t: TestContext, reply: (request: FakeRequest) => FakeReply | Promise<FakeReply>, build: (url: string) => Factory, more: { cloud?: SandboxProvider; secrets?: Record<string, string> } = {}) =>
+	startEngine(t, reply, build, { dirPrefix: "tw-engine-", timeoutMs: 10_000, stopWhenIdle: true, ...more });
 
 // Each test has its own server, folder and engine, so they run side by side.
 describe("engine", { concurrency: true }, () => {
