@@ -66,9 +66,9 @@ Every branch works in its own copy of the workspace and cannot see the others. W
 
 `maxActiveTasks: 2` with `maxParts: 3` can mean six agents at once, with the model bill and rate limits to match.
 
-**Gates.** Words in quotes in a gate's `outputs` become buttons: `"'approve' to build it, or what to change"`. Answering `stop` ends the task at any gate. A gate with a `when` is opened by a model's judgement; leave `when` out if you must always be asked.
+**Gates.** Words in quotes in a gate's `outputs` become buttons: `"'approve' to build it, or what to change"`. Answering `stop` ends the task at any gate. A gate with a `when` is opened by a model's judgement; leave `when` out if you must always be asked. A nested stage that is not parallel cannot have a gate: put it on the last stage inside.
 
-**Secrets.** Files name them, `.env` holds them. A worker gets those listed under its `secrets`, and all workers of a task share one machine, so give out only what the whole task may use. Known values are blanked out in what is stored and shown, but a worker that holds a secret can still send it somewhere.
+**Secrets.** Files name them, `.env` holds them. A worker gets those listed under its `secrets`, and all workers of a task share one machine, so give out only what the whole task may use. Known values are blanked out in what is stored and shown, but a worker that holds a secret can still send it somewhere. The agents' own transcript database (`.tinkerworks/harness.sqlite`) keeps the raw conversation.
 
 **Checks.** `check.sh` runs with `sh` in the task's workspace after the stages it names. Exit 0 is a pass; anything else fails, and the output goes back to the worker. A check is `shadow` (records only), `blocking` (sends work back, then asks you) or `off`. One that times out or cannot run never counts as a pass. Checks run in the same sandbox as the work: they catch mistakes, not an agent that sets out to fool them.
 

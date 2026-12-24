@@ -167,8 +167,11 @@ function checkEdges(source: Source, label: string, start: Edge[], siblings: Map<
 }
 
 function checkGates(source: Source, stages: Record<string, StageSpec>): void {
-	for (const { name, gates, to } of Object.values(stages))
-		if (gates.length > 0 && to.length === 1 && to[0]!.when === undefined)
+	for (const { name, gates, to, start, parallel } of Object.values(stages))
+		// The engine never opens a gate here, so an approval written down would be skipped in silence.
+		if (gates.length > 0 && start && !parallel)
+			source.error(F, `stage "${name}" is a nested scope: gates are opened after leaf stages and parallel stages. Put the gate on the last stage inside`);
+		else if (gates.length > 0 && to.length === 1 && to[0]!.when === undefined)
 			source.warn(F, `stage "${name}" has a gate but only one way on: any answer except "stop" lets the work through. Add a conditional edge for changes`);
 }
 

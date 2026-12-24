@@ -43,7 +43,7 @@ export class Store {
 
 	#redact: (text: string) => string;
 
-	/** `redact` sees every record as JSON before it is written. */
+	/** `redact` sees every string value of a record before it is written: in the JSON text a secret would be escaped. */
 	constructor(path: string, redact: (text: string) => string = (text) => text) {
 		this.#redact = redact;
 		if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
@@ -65,7 +65,7 @@ export class Store {
 			.prepare(
 				"INSERT INTO records (kind, id, task_id, data) VALUES (?, ?, ?, ?) ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data",
 			)
-			.run(kind, id, taskId, this.#redact(JSON.stringify(record)));
+			.run(kind, id, taskId, JSON.stringify(record, (_key, value) => (typeof value === "string" ? this.#redact(value) : value)));
 		for (const listener of this.#listeners) listener(kind, record);
 		return record;
 	}

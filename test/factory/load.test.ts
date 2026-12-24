@@ -182,6 +182,8 @@ const failures: [string, Files, RegExp][] = [
 	}, /containment cycle/],
 	["foreman in nested scope", changed((f) => (f.blueprint.stages.loop = nested("builder", { inner: stage({ worker: "foreman" }) }))), /foreman must not be staffed/],
 	["reserved gate name", changed((f) => (f.blueprint.stages.build.gates = { checks: { prompt: "p", outputs: "o" } })), /reserved by the engine/],
+	["gate on a nested scope", changed((f) => (f.blueprint.stages.loop = nested("builder", { inner: stage() }, { gates: { ok: { prompt: "p", outputs: "o" } } }))), /stage "loop" is a nested scope: .*Put the gate on the last stage inside/],
+	["scorer: nested scope stage", { ...changed((f) => (f.blueprint.stages.loop = nested("builder", { inner: stage() }))), "scorers/q/scorer.md": scorer({ stages: ["loop"] }) }, /stage "loop" is a nested scope: .*Name an inner stage/],
 	["scorer: two targets", { "scorers/q/scorer.md": scorer({ workers: ["builder"] }) }, /scorer.md|not allowed/],
 	["scorer: unknown stage", { "scorers/q/scorer.md": scorer({ stages: ["nope"] }) }, /stage "nope" does not exist/],
 	["scorer: unknown worker", { "scorers/q/scorer.md": scorer({ stages: undefined, workers: ["nope"] }) }, /worker "nope" does not exist/],
@@ -242,6 +244,23 @@ describe("issues", () => {
 		const root = await makeFactory({ ...changed((f) => (f.blueprint.stages.build.worker = "ghost")), "runners/local.yaml": "a: [", "scorers/q/scorer.md": "x" });
 		const { issues } = await loadFactory(root);
 		assert.deepEqual([...new Set(issues.map((i) => i.path))].sort(), ["factory.yaml", "runners/local.yaml", "scorers/q/scorer.md"]);
+	});
+
+	it("refuses a gate on a nested scope without also advising about its single way on", async () => {
+		const gates = { ok: { prompt: "p", outputs: "o" } };
+		const { issues } = await loadFactory(await makeFactory(changed((f) => (f.blueprint.stages.loop = nested("builder", { inner: stage() }, { gates })))));
+		assert.deepEqual(issues.map((i) => i.severity), ["error"], issues.map((i) => i.message).join("\n"));
+	});
+
+	it("accepts gates and scorers on a nested stage that is parallel", async () => {
+		const gates = { ok: { prompt: "p", outputs: "o" } };
+		const f = factoryYaml() as any;
+		f.blueprint.stages.loop = nested("builder", { inner: stage() }, { gates, "x-tinkerworks": { parallel: "split" }, to: [{ stage: "end", when: "approved" }, { stage: "loop", when: "not approved" }] });
+		f.blueprint.start.to = "loop";
+		delete f.blueprint.stages.build;
+		const { factory, issues } = await loadFactory(await makeFactory({ "factory.yaml": yaml(f), "scorers/q/scorer.md": scorer({ stages: ["loop"] }) }));
+		assert.deepEqual(issues, []);
+		assert.ok(factory);
 	});
 
 	it("warns about unknown and unused files and shadow validators without fixtures", async () => {
