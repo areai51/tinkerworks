@@ -22,6 +22,7 @@ import type { RunRecord, Store } from "../store.ts";
 import { modelRef } from "./models.ts";
 import { answerText, createTasks, GateAnswer, type Host, message, newId, SeatDoc } from "./run.ts";
 import { clip } from "./prompts.ts";
+import { workspacePatch } from "./workspace.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -135,21 +136,42 @@ export async function openEngine(options: EngineOptions) {
 
 	const paused = () => store.get("flag", "paused")?.on ?? false;
 
+	/**
+	 * The machine of a task whose durable task ended without clearing up: saves its work, then lets it go. Returns what
+	 * to add to the reason when it stays instead, because it may hold the only copy of the work.
+	 */
+	const salvage = async (record: RunRecord): Promise<string> => {
+		const { sandbox, bases } = store.get("run", record.id) ?? record;
+		// A release on record means the work was collected before.
+		if (!sandbox || store.get("release", `${sandbox.provider}:${sandbox.id}`)) return "";
+		try {
+			if (store.list("stageRun", record.taskId).some((run) => run.status === "branching")) throw new Error("its parallel branches were still at work");
+			if (bases) await host.savePatch(record.taskId, await workspacePatch(await host.sandboxEnv(sandbox, []), bases));
+		} catch (error) {
+			return `\nThe work is still in the ${sandbox.provider} sandbox ${sandbox.id}: ${message(error)}`;
+		}
+		// A closed engine writes nothing more; the next start does this again.
+		if (!closed) await host.releaseSandbox(sandbox).catch((error: unknown) => options.log?.(`Could not remove sandbox ${sandbox.id}: ${message(error)}`));
+		return "";
+	};
+
 	/** Settles the records if the durable task ends without doing so itself: a fault, or a crash loop. */
 	const follow = (record: RunRecord) => {
 		harness.waitForTask(record.harnessTaskId as TaskId, context).then(
-			({ state }) => {
+			async ({ state }) => {
 				const { outcome } = state;
-				const task = store.get("task", record.taskId);
-				if (task && task.finishedAt === undefined && outcome.status !== "completed") {
+				const unfinished = () => !closed && store.get("task", record.taskId)?.finishedAt === undefined;
+				if (unfinished() && outcome.status !== "completed") {
 					const detail = "error" in outcome && outcome.error ? `: ${outcome.error.message}` : "";
-					close(record.taskId, outcome.status === "aborted" ? "cancelled" : "failed", `The run ended unexpectedly (${outcome.status})${detail}`);
+					const kept = await salvage(record);
+					// The records are closed last, so a start after a crash in between follows the task again.
+					if (unfinished()) close(record.taskId, outcome.status === "aborted" ? "cancelled" : "failed", `The run ended unexpectedly (${outcome.status})${detail}${kept}`);
 				}
-				pump();
+				if (!closed) pump();
 			},
 			// The harness closed; the next start follows the task again.
 			() => undefined,
-		);
+		).catch((error: unknown) => options.log?.(`Could not settle task ${record.taskId}: ${message(error)}`));
 	};
 
 	/** Creates the durable task and starts it. The harness ids are recorded before anything can be asked about them. */
@@ -162,7 +184,8 @@ export async function openEngine(options: EngineOptions) {
 			const id = await tx.createTask(RunTask, { taskId: task.id }, { ownership: { kind: "conversation" }, conversationId: conversation.id, background: true });
 			return { id: task.id, taskId: task.id, conversationId: conversation.id as number, harnessTaskId: id as number };
 		}, context);
-		store.put("run", record);
+		// The first phase may have written the machine already.
+		store.put("run", { ...store.get("run", task.id), ...record });
 		follow(record);
 	};
 

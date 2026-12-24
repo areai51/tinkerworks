@@ -79,6 +79,12 @@ export async function prepareWorkspace(
 		bases[""] = EMPTY_TREE;
 	}
 	for (const command of setupCommands) await must(env, command, 600);
+	// A repository the setup brought, such as a vendored clone or a submodule, is where the work starts, not part of it.
+	for (const folder of await repositoryFolders(env, bases)) {
+		if (folder in bases) continue;
+		const head = await run(env, ["git", "-C", folder || ".", "rev-parse", "--verify", "-q", "HEAD"], { timeout: 30 });
+		if (head.exitCode === 0) bases[folder] = head.output.trim();
+	}
 	return bases;
 }
 
@@ -109,7 +115,10 @@ export async function initStore(env: ExecutionEnv, store: string, tree: string, 
 	await must(env, [...CLEAN_GIT, "git", "init", "-q", "--bare", "--template=", store]);
 	if (base === EMPTY_TREE) return;
 	getOrThrow(await env.createDir(`${store}/objects/info`, { recursive: true }, BACKGROUND_CONTEXT));
-	getOrThrow(await env.writeFile(`${store}/objects/info/alternates`, `${tree}/.git/objects\n`, BACKGROUND_CONTEXT));
+	// Asked of git, since `.git` is a file in a submodule.
+	const found = await run(env, [...CLEAN_GIT, "git", "-C", tree, "rev-parse", "--git-path", "objects"], { timeout: 30 });
+	const objects = found.exitCode === 0 ? found.output.trim() : ".git/objects";
+	getOrThrow(await env.writeFile(`${store}/objects/info/alternates`, `${objects.startsWith("/") ? objects : `${tree}/${objects}`}\n`, BACKGROUND_CONTEXT));
 	await must(env, gitCommand(store, tree, ["read-tree", base]), 300);
 }
 

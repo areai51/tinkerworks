@@ -87,4 +87,42 @@ describe("branches", { concurrency: true }, () => {
 		assert.deepEqual([await read("app/a.txt"), await read("lib/l.txt")], ["first\n", "lib\n"]);
 		assert.ok(existsSync(join(cwd, "app/.git/HEAD")));
 	});
+
+	const scaffold = "git init -q; git config user.name t; git config user.email t@localhost";
+
+	test("a repository a branch creates does not remove what another branch wrote in its folder", async (t) => {
+		const { cwd, env, envOf, sh, fork, read } = await world(t);
+		const made = await fork(2);
+		sh(`mkdir app; cd app; ${scaffold}; echo pkg > package.json`, made.copies[0]!);
+		sh("mkdir -p app/api; echo handler > app/api/route.ts", made.copies[1]!);
+		for (const _again of [1, 2]) {
+			assert.deepEqual(await mergeBranches(env, cwd, made, envOf), [{ file: "app", branch: 1 }]);
+			assert.equal(await read("app/api/route.ts"), "handler\n");
+		}
+	});
+
+	test("a branch that makes an existing folder a repository does not undo another branch's edit there", async (t) => {
+		const { cwd, env, envOf, sh, fork, read } = await world(t);
+		sh("mkdir app; echo old > app/a.txt");
+		const made = await fork(2);
+		sh(`cd app; ${scaffold}`, made.copies[0]!);
+		sh("echo new > app/a.txt", made.copies[1]!);
+		for (const _again of [1, 2]) {
+			assert.deepEqual(await mergeBranches(env, cwd, made, envOf), [{ file: "app", branch: 1 }]);
+			assert.equal(await read("app/a.txt"), "new\n");
+		}
+	});
+
+	test("clashes are all found, whatever the names and however many", async (t) => {
+		const { cwd, env, envOf, sh, fork } = await world(t);
+		const made = await fork(2);
+		const write = (side: string) =>
+			`echo ${side} > 'a"b\\c.txt'; mkdir -p some/rather/long/folder/name; i=0; while [ $i -lt 700 ]; do echo ${side} > some/rather/long/folder/name/file-number-$i.txt; i=$((i+1)); done`;
+		sh(write("left"), made.copies[0]!);
+		sh(write("right"), made.copies[1]!);
+		const files = (await mergeBranches(env, cwd, made, envOf)).map((conflict) => conflict.file);
+		assert.equal(files.length, 701);
+		assert.ok(files.includes('a"b\\c.txt'), "the name with a quote and a backslash");
+		assert.equal((await markedFiles(env, files)).length, 701);
+	});
 });
