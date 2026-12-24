@@ -1,10 +1,12 @@
 /* eslint-disable */
+import type { CheckResult, Factory, Finding, Gate, ImproveView, Proposal, Score, SettingsView, StageRun, StageSpec, Task, TaskStatus, TranscriptItem } from "../../src/contracts.ts";
+
 const now = Date.now();
 const min = 60_000;
 export const LONG = "x".repeat(60) + "/very/deeply/nested/path/without/any/spaces/" + "abcdef0123456789".repeat(8);
 
 export function seed() {
-	const task = (id: string, status: string, title: string, extra: object = {}) => ({
+	const task = (id: string, status: TaskStatus, title: string, extra: Partial<Task> = {}): Task => ({
 		id, title, status, prompt: `Please ${title.toLowerCase()}.\n\n<script>alert("not html")</script>\nSee ${LONG}`,
 		source: "user", factoryRevision: "9f2c1a7b8d3e4f5a", createdAt: now - 90 * min, costUsd: 0.42, tokens: 182_340, ...extra,
 	});
@@ -18,12 +20,12 @@ export function seed() {
 		task("t-107", "waiting", "Migrate billing tables", { stage: "implement", startedAt: now - 130 * min }),
 	];
 	const context = `## Diff summary\n${Array.from({ length: 40 }, (_, i) => `+ line ${i + 1}: const limit = config.rate ?? 100;`).join("\n")}\n${LONG}`;
-	const gates = [
+	const gates: Gate[] = [
 		{ id: "g-1", taskId: "t-101", stageRunId: "t-101.3", stage: "review", name: "merge-approval", prompt: "Is this change safe to merge?", outputs: "approve, or what to change", choices: ["approve", "reject"], context, status: "open", openedAt: now - 20 * min },
 		{ id: "g-2", taskId: "t-107", stageRunId: "t-107.1", stage: "implement", name: "blocked", prompt: "I cannot reach the staging database. How should I proceed?", outputs: "guidance, or \"stop\"", choices: [], context: "psql: error: connection to server at \"db.internal\" failed: " + LONG, status: "open", openedAt: now - 70 * min },
 		{ id: "g-0", taskId: "t-101", stageRunId: "t-101.1", stage: "plan", name: "plan-approval", prompt: "Approve the plan?", outputs: "approve or changes", choices: ["approve"], context: "1. Add middleware.", status: "answered", answer: "approve", openedAt: now - 52 * min, answeredAt: now - 45 * min },
 	];
-	const run = (id: string, taskId: string, visit: number, stage: string, status: string, extra: object = {}) => ({
+	const run = (id: string, taskId: string, visit: number, stage: string, status: StageRun["status"], extra: Partial<StageRun> = {}): StageRun => ({
 		id, taskId, visit, stage, worker: stage === "review" ? "reviewer" : "builder", status, attempts: 1, startedAt: now - (60 - visit * 10) * min, waitMs: 0, costUsd: 0.14, tokens: 40_000, ...extra,
 	});
 	const stageRuns = [
@@ -37,7 +39,7 @@ export function seed() {
 		run("t-104.1", "t-104", 1, "implement", "done", { startedAt: now - 300 * min, finishedAt: now - 260 * min, nextStage: "end" }),
 		run("t-107.1", "t-107", 1, "implement", "waiting", { startedAt: now - 130 * min, waitMs: 70 * min }),
 	];
-	const check = (id: string, stageRunId: string, validator: string, outcome: string, attempt: number, output: string) => ({
+	const check = (id: string, stageRunId: string, validator: string, outcome: CheckResult["outcome"], attempt: number, output: string): CheckResult => ({
 		id, taskId: stageRunId.split(".")[0], stageRunId, stage: "implement", validator, mode: validator === "no-console" ? "shadow" : "blocking", attempt, outcome, output, durationMs: 2300, at: now,
 	});
 	const checks = [
@@ -46,11 +48,11 @@ export function seed() {
 		check("c3", "t-101.2", "tests-pass", "pass", 3, "41 tests passed."),
 		check("c4", "t-101.2", "no-console", "fail", 3, "src/limit.ts:12 console.log(\"<b>bucket</b>\")"),
 	];
-	const scores = [
+	const scores: Score[] = [
 		{ id: "s1", taskId: "t-101", stageRunId: "t-101.2", stage: "implement", scorer: "code-quality", label: "good", score: 0.8, passed: true, rationale: "Small, focused change with tests for the limit boundary.", at: now },
 		{ id: "s2", taskId: "t-101", scorer: "task-outcome", label: "poor", score: 0.2, passed: false, rationale: "The request asked for per-key limits; only a global limit exists.", at: now },
 	];
-	const transcript = [
+	const transcript: TranscriptItem[] = [
 		{ id: "m1", role: "user", text: "Implement the plan." },
 		{ id: "m2", role: "assistant", text: "I will read the router first." },
 		{ id: "m3", role: "tool", tool: "bash", args: "cat src/router.ts " + LONG, text: Array.from({ length: 30 }, (_, i) => `${i + 1}: export const x${i} = ${i};`).join("\n") },
@@ -58,8 +60,8 @@ export function seed() {
 		{ id: "m5", role: "assistant", text: "<img src=x onerror=alert(1)> Fixed the off-by-one." },
 	];
 
-	const stage = (name: string, displayName: string, worker: string, extra: object = {}) => ({ name, displayName, worker, gates: [], to: [], prompt: `# ${displayName}\nDo the ${name} work carefully.`, ...extra });
-	const factory = {
+	const stage = (name: string, displayName: string, worker: string, extra: Partial<StageSpec> = {}): StageSpec => ({ name, displayName, worker, gates: [], to: [], prompt: `# ${displayName}\nDo the ${name} work carefully.`, ...extra });
+	const factory: Factory = {
 		root: "/Users/you/factories/payments", revision: "9f2c1a7b8d3e4f5a", name: "Payments factory", description: "Builds and maintains the payments service.",
 		repositories: [{ owner: "acme", name: "payments-service-with-a-rather-long-repository-name", deferred: false }],
 		blueprint: {
@@ -97,12 +99,12 @@ export function seed() {
 		"x-tinkerworks/validators/no-console/validator.yaml": "mode: shadow\n",
 		"runners/cloud.yaml": "name: cloud\n",
 	};
-	const findings = [
+	const findings: Finding[] = [
 		{ id: "f1", kind: "rework", subject: "implement", title: "Implement is often sent back for failing tests", detail: "Three of the last eight runs needed more than one attempt.", severity: 0.82, evidence: { "Sent back": "38%", "Runs": "8", "Extra cost": "$1.12" }, taskIds: ["t-101", "t-105"], status: "open", firstSeen: now - 900 * min, lastSeen: now - 10 * min },
 		{ id: "f2", kind: "human-bottleneck", subject: "review", title: "Review waits on you longer than it works", detail: "Median wait is 34 minutes against 4 minutes of work.", severity: 0.5, evidence: { "Median wait": "34 min", "Median work": "4 min" }, taskIds: [], status: "open", firstSeen: now, lastSeen: now },
 		{ id: "f3", kind: "slow-stage", subject: "plan", title: "Planning is slow", detail: "It was slow once.", severity: 0.1, evidence: {}, taskIds: [], status: "dismissed", firstSeen: now, lastSeen: now },
 	];
-	const proposal = (id: string, slug: string, status: string, extra: object = {}) => ({
+	const proposal = (id: string, slug: string, status: Proposal["status"], extra: Partial<Proposal> = {}): Proposal => ({
 		id, findingId: "old-" + id, slug, status, title: `Check: ${slug.replaceAll("-", " ")}`, rationale: "Catches the mistake before a person has to.", files: { "check.sh": "#!/bin/sh\ngrep -q 'test' package.json\n# " + LONG, "fixtures/good/package.json": "{\"scripts\":{\"test\":\"node --test\"}}" }, createdAt: now - 50 * min, ...extra,
 	});
 	const proposals = [
@@ -112,7 +114,7 @@ export function seed() {
 		proposal("p4", "tests-pass", "blocking", { createdAt: now - 900 * min }),
 		proposal("p5", "no-todo", "rejected", { createdAt: now - 1000 * min, error: "The model returned no script." }),
 	];
-	const improve = {
+	const improve: ImproveView = {
 		findings, proposals, finishedTasks: 3,
 		stages: [
 			{ stage: "plan", runs: 9, medianWorkMs: 2 * min, p90WorkMs: 5 * min, medianWaitMs: 7 * min, reworkRate: 0, costUsd: 0.61 },
@@ -124,7 +126,7 @@ export function seed() {
 			{ slug: "tests-pass", mode: "blocking", runs: 30, fails: 6, falseAlarms: 0 },
 		],
 	};
-	const settings = {
+	const settings: SettingsView = {
 		factoryRoot: "/Users/you/factories/payments/" + LONG,
 		modelProviders: [
 			{ id: "anthropic", name: "Anthropic", custom: false, configured: true, usedBy: ["foreman"] },

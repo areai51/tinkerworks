@@ -1,15 +1,16 @@
 import { type KeyboardEvent, useCallback, useEffect, useState } from "react";
 import type { FactoryFile, FactoryIssue } from "../../../src/contracts.ts";
+import { useAction } from "../action.ts";
 import { ApiError, api, errorText } from "../api.ts";
 import { refreshAll, useResource } from "../live.ts";
-import { href, navigate, useLeaveGuard, useRoute, useScrollRestore } from "../router.ts";
-import { ErrorNote, LongText, useAction } from "../ui.tsx";
-import { IssueList } from "./Factory.tsx";
+import { href, navigate, useLeaveGuard, useScrollRestore } from "../router.ts";
+import { ErrorNote, LongText } from "../ui.tsx";
+import { IssueList } from "./factory/IssueList.tsx";
 
 const filePath = (path: string) => `/api/factory/file?path=${encodeURIComponent(path)}`;
 
 export function FileEditor({ path }: { path?: string }) {
-	useScrollRestore(useRoute().hash, true);
+	useScrollRestore(true);
 	return (
 		<>
 			<p className="crumb">
@@ -93,6 +94,14 @@ function Existing({ path }: { path: string }) {
 		if (server && (base === undefined || (changed && !dirty && busy === undefined))) adopt(server);
 	}, [server, base, changed, dirty, busy, adopt]);
 
+	/** A 409 means the file moved on: say so and fetch it again. */
+	const fail = (error: unknown) => {
+		if (error instanceof ApiError && error.status === 409) {
+			setConflict(true);
+			resource.reload();
+		} else setFailure(error);
+	};
+
 	const save = async () => {
 		if (!base || !dirty || busy) return;
 		setBusy("save");
@@ -106,10 +115,7 @@ function Existing({ path }: { path: string }) {
 			setSaved(true);
 			refreshAll();
 		} catch (error) {
-			if (error instanceof ApiError && error.status === 409) {
-				setConflict(true);
-				resource.reload();
-			} else setFailure(error);
+			fail(error);
 		}
 		setBusy(undefined);
 	};
@@ -125,10 +131,7 @@ function Existing({ path }: { path: string }) {
 			// Let the leave guard drop before moving away.
 			window.setTimeout(() => navigate("#/factory/files"));
 		} catch (error) {
-			if (error instanceof ApiError && error.status === 409) {
-				setConflict(true);
-				resource.reload();
-			} else setFailure(error);
+			fail(error);
 			setBusy(undefined);
 		}
 	};

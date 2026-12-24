@@ -1,6 +1,7 @@
 import { useState } from "react";
+import { useAction } from "../action.ts";
 import { ApiError, api } from "../api.ts";
-import { ErrorNote, useAction } from "../ui.tsx";
+import { ErrorNote } from "../ui.tsx";
 
 export function SignIn({ onSignedIn, expired }: { onSignedIn: () => void; expired: boolean }) {
 	const [token, setToken] = useState("");
@@ -42,7 +43,7 @@ export function SignIn({ onSignedIn, expired }: { onSignedIn: () => void; expire
 				<button className="button primary" type="submit" disabled={busy !== undefined || !token.trim()}>
 					{busy ? "Signing in…" : "Sign in →"}
 				</button>
-				{error !== undefined && <ErrorNote error={error} />}
+				<ErrorNote error={error} />
 			</form>
 		</main>
 	);

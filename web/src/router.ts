@@ -72,7 +72,8 @@ export function navigate(to: string) {
 }
 
 /** Call once per screen with `ready` true when its content is on the page. */
-export function useScrollRestore(hash: string, ready: boolean) {
+export function useScrollRestore(ready: boolean) {
+	const { hash } = useRoute();
 	useLayoutEffect(() => {
 		if (!ready || pendingScroll === undefined) return;
 		window.scrollTo(0, pendingScroll);

@@ -4,10 +4,11 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
+import type { Proposal, Task } from "../../src/contracts.ts";
 import { seed } from "./data.ts";
 
 export function mockApi(): Plugin {
-	let db: any = seed();
+	let db = seed();
 	const clients = new Set<ServerResponse>();
 	const change = (topic: string, id?: string) => {
 		for (const c of clients) c.write(`event: change\ndata: ${JSON.stringify({ topic, id })}\n\n`);
@@ -29,9 +30,9 @@ export function mockApi(): Plugin {
 		for (const t of db.tasks) counts[t.status]!++;
 		return {
 			name: db.factory.name, description: db.factory.description, healthy: db.healthy, issues: issues(), paused: db.paused, counts,
-			openGates: db.gates.filter((g: any) => g.status === "open"),
-			tasks: [...db.tasks].sort((a: any, b: any) => b.createdAt - a.createdAt),
-			openFindings: db.improve.findings.filter((f: any) => f.status === "open").length,
+			openGates: db.gates.filter((g) => g.status === "open"),
+			tasks: [...db.tasks].sort((a, b) => b.createdAt - a.createdAt),
+			openFindings: db.improve.findings.filter((f) => f.status === "open").length,
 		};
 	};
 
@@ -57,7 +58,7 @@ export function mockApi(): Plugin {
 			if (body.set === "empty") {
 				db.tasks = []; db.gates = []; db.stageRuns = []; db.improve = { stages: [], validators: [], findings: [], proposals: [], finishedTasks: 0 };
 			}
-			if (body.answer) Object.assign(db.gates.find((g: any) => g.id === body.answer), { status: "answered", answer: "from elsewhere", answeredAt: Date.now() });
+			if (body.answer) Object.assign(db.gates.find((g) => g.id === body.answer)!, { status: "answered", answer: "from elsewhere", answeredAt: Date.now() });
 			if (body.touch) db.files[body.touch] += "# changed elsewhere\n";
 			if (body.set === "expire") res.setHeader("set-cookie", "tw_mock=; Path=/; Max-Age=0");
 			else for (const t of ["task", "factory", "improve"]) change(t);
@@ -88,13 +89,13 @@ export function mockApi(): Plugin {
 		if (kind === "tasks") {
 			if (method === "POST" && (!id || verb === "retry")) {
 				if (!db.healthy) return send(422, { error: "The factory files have errors; fix them before adding tasks." });
-				const old = db.tasks.find((t: any) => t.id === id);
-				const task = { id: `t-${200 + db.tasks.length}`, title: body.title ?? old?.title ?? body.prompt.slice(0, 60), prompt: old?.prompt ?? body.prompt, source: "user", status: "queued", factoryRevision: db.factory.revision, createdAt: Date.now(), costUsd: 0, tokens: 0 };
+				const old = db.tasks.find((t) => t.id === id);
+				const task: Task = { id: `t-${200 + db.tasks.length}`, title: body.title ?? old?.title ?? body.prompt.slice(0, 60), prompt: old?.prompt ?? body.prompt, source: "user", status: "queued", factoryRevision: db.factory.revision, createdAt: Date.now(), costUsd: 0, tokens: 0 };
 				db.tasks.push(task);
 				change("task", task.id);
 				return send(201, task);
 			}
-			const task = db.tasks.find((t: any) => t.id === id);
+			const task = db.tasks.find((t) => t.id === id);
 			if (!task) return send(404, { error: "No such task." });
 			if (verb === "patch") {
 				res.writeHead(200, { "content-type": "text/x-diff", "content-disposition": `attachment; filename="${id}.patch"` });
@@ -109,20 +110,20 @@ export function mockApi(): Plugin {
 			return send(200, {
 				task,
 				hasPatch: task.id === "t-101" || task.status === "done",
-				stageRuns: db.stageRuns.filter((r: any) => r.taskId === id),
-				checks: db.checks.filter((c: any) => c.taskId === id),
-				scores: db.scores.filter((s: any) => s.taskId === id),
-				gates: db.gates.filter((g: any) => g.taskId === id),
+				stageRuns: db.stageRuns.filter((r) => r.taskId === id),
+				checks: db.checks.filter((c) => c.taskId === id),
+				scores: db.scores.filter((s) => s.taskId === id),
+				gates: db.gates.filter((g) => g.taskId === id),
 				stages: ["plan", "implement", "test", "review"].map((name) => ({ name, displayName: db.factory.blueprint.stages[name].displayName })),
 			});
 		}
 		if (kind === "stage-runs") return send(200, db.transcript);
 		if (kind === "gates") {
-			const gate = db.gates.find((g: any) => g.id === id);
+			const gate = db.gates.find((g) => g.id === id);
 			if (!gate) return missing();
 			if (gate.status !== "open") return send(409, { error: "Already answered." });
 			Object.assign(gate, { status: "answered", answer: body.answer, answeredAt: Date.now() });
-			const task = db.tasks.find((t: any) => t.id === gate.taskId);
+			const task = db.tasks.find((t) => t.id === gate.taskId)!;
 			task.status = "running";
 			change("task", task.id);
 			return send(200, gate);
@@ -154,7 +155,7 @@ export function mockApi(): Plugin {
 		if (path === "/api/improve") return send(200, db.improve);
 		if (path === "/api/improve/analyze") return send(200, db.improve);
 		if (kind === "findings") {
-			const finding = db.improve.findings.find((f: any) => f.id === id);
+			const finding = db.improve.findings.find((f) => f.id === id);
 			if (!finding) return missing();
 			if (verb === "dismiss") {
 				finding.status = "dismissed";
@@ -162,13 +163,13 @@ export function mockApi(): Plugin {
 				return send(200, finding);
 			}
 			if (finding.kind === "human-bottleneck" || finding.kind === "noisy-check") return send(400, { error: "No check can be drafted for this finding." });
-			const proposal = { id: `p-${Date.now()}`, findingId: id, slug: `check-${finding.subject}`, title: `Check for ${finding.subject}`, rationale: finding.detail, files: {}, status: "drafting", createdAt: Date.now() };
+			const proposal: Proposal = { id: `p-${Date.now()}`, findingId: id, slug: `check-${finding.subject}`, title: `Check for ${finding.subject}`, rationale: finding.detail, files: {}, status: "drafting", createdAt: Date.now() };
 			db.improve.proposals.push(proposal);
 			change("improve");
 			return send(202, proposal);
 		}
 		if (kind === "proposals") {
-			const p = db.improve.proposals.find((x: any) => x.id === id);
+			const p = db.improve.proposals.find((x) => x.id === id);
 			if (!p) return missing();
 			p.status = verb === "promote" ? "blocking" : "rejected";
 			change("improve");

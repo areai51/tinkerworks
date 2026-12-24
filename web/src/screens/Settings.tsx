@@ -1,13 +1,13 @@
 import type { SettingsView } from "../../../src/contracts.ts";
 import { useResource } from "../live.ts";
-import { useRoute, useScrollRestore } from "../router.ts";
+import { useScrollRestore } from "../router.ts";
 import { Empty, Loaded, Status } from "../ui.tsx";
 
 const used = (by: string[]) => (by.length ? `Used by ${by.join(", ")}` : "Not used");
 
 export function Settings() {
 	const resource = useResource<SettingsView>("/api/settings", ["factory"]);
-	useScrollRestore(useRoute().hash, resource.data !== undefined);
+	useScrollRestore(resource.data !== undefined);
 	return (
 		<>
 			<div className="page-head">

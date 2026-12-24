@@ -8,7 +8,8 @@ import { Factory } from "./screens/Factory.tsx";
 import { Improve } from "./screens/Improve.tsx";
 import { Settings } from "./screens/Settings.tsx";
 import { SignIn } from "./screens/SignIn.tsx";
-import { TaskScreen, Transcript } from "./screens/Task.tsx";
+import { TaskScreen } from "./screens/Task.tsx";
+import { Transcript } from "./screens/Transcript.tsx";
 import { Work } from "./screens/Work.tsx";
 import { ErrorNote, Icon, type IconName } from "./ui.tsx";
 

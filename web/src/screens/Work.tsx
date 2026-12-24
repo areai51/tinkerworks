@@ -1,16 +1,17 @@
 import { useState } from "react";
 import type { Overview, Task } from "../../../src/contracts.ts";
+import { useAction } from "../action.ts";
 import { api } from "../api.ts";
 import { ago, money, plural } from "../format.ts";
 import { GateCard, useGates } from "../GateCard.tsx";
 import { type Resource, refreshAll } from "../live.ts";
-import { href, navigate, useRoute, useScrollRestore } from "../router.ts";
-import { Empty, ErrorNote, Icon, Loaded, Sheet, Status, useAction } from "../ui.tsx";
+import { href, navigate, useScrollRestore } from "../router.ts";
+import { Empty, ErrorNote, Icon, Loaded, Sheet, Status } from "../ui.tsx";
 
 const draft = { title: "", prompt: "" };
 
 export function Work({ overview }: { overview: Resource<Overview> }) {
-	useScrollRestore(useRoute().hash, overview.data !== undefined);
+	useScrollRestore(overview.data !== undefined);
 	return (
 		<Loaded resource={overview}>
 			{(data) => <Board data={data} />}
@@ -39,10 +40,7 @@ function Board({ data }: { data: Overview }) {
 						className="button"
 						disabled={line.busy !== undefined}
 						onClick={() =>
-							void line.run("line", async () => {
-								await api("/api/line", "POST", { paused: !data.paused });
-								refreshAll();
-							})
+							void line.post("line", "/api/line", { paused: !data.paused })
 						}
 					>
 						<Icon name={data.paused ? "play" : "stop"} />
@@ -54,7 +52,7 @@ function Board({ data }: { data: Overview }) {
 					</button>
 				</div>
 			</div>
-			{line.error !== undefined && <ErrorNote error={line.error} />}
+			<ErrorNote error={line.error} />
 
 			{!data.healthy && (
 				<div className="notice bad" role="alert">
@@ -182,7 +180,7 @@ function NewTask({ healthy, onClose }: { healthy: boolean; onClose: () => void }
 				/>
 				<label htmlFor="title">Title (optional)</label>
 				<input id="title" value={title} onChange={(event) => setTitle((draft.title = event.target.value))} />
-				{error !== undefined && <ErrorNote error={error} />}
+				<ErrorNote error={error} />
 				<button type="submit" className="button primary wide" disabled={busy !== undefined || !prompt.trim()}>
 					{busy ? "Adding…" : "Add to the queue →"}
 				</button>
