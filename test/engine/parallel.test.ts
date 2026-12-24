@@ -6,18 +6,14 @@ import { describe, test, type TestContext } from "node:test";
 import type { Factory, StageSpec } from "../../src/contracts.ts";
 import { startEngine, testFactory } from "../support/engine.ts";
 import type { FakeReply, FakeRequest } from "../support/fake-model.ts";
+import { end, isSplit, leaf, partIn, parts } from "../support/parallel.ts";
 
-const leaf = (name: string, to: StageSpec["to"], more: Partial<StageSpec> = {}): StageSpec => ({ name, worker: "builder", prompt: `Do ${name}`, gates: [], to, ...more });
-const end = [{ stage: "end" }];
 const split = (maxParts = 4): StageSpec => ({ name: "build", worker: "lead", gates: [], to: [{ stage: "ship" }], start: [{ stage: "code" }], parallel: { mode: "split", maxParts } });
 
 /** build (parallel) -> ship */
 const factoryOf = (url: string, stages: StageSpec[], more: Partial<Factory> = {}): Factory =>
 	testFactory(url, { start: "build", stages: [leaf("ship", end, { worker: "foreman" }), ...stages], workers: { foreman: "foreman", lead: "spec", builder: "implement" }, maxStageVisits: 9 }, more);
 
-const parts = (...titles: string[]) => JSON.stringify({ parts: titles.map((title) => ({ title, prompt: `Write ${title}` })) });
-const isSplit = (last: string) => last.includes("Divide the work of this stage");
-const partIn = (last: string) => /Do only this part: (\w+)/.exec(last)?.[1];
 const write = (path: string, content: string): FakeReply => ({ tool: "write", args: { path, content } });
 
 async function setup(t: TestContext, reply: (request: FakeRequest) => FakeReply | Promise<FakeReply>, stages: StageSpec[], more: Partial<Factory> = {}) {

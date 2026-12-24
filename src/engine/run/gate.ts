@@ -1,7 +1,8 @@
 import type { StageRun } from "../../contracts.ts";
 import { scopeWorker, stageOf } from "../blueprint.ts";
 import { rulesOf } from "../host.ts";
-import { gateChoices, gatePrompt, parseJson } from "../prompts.ts";
+import { gateChoices, gatePrompt } from "../prompts.ts";
+import { parseJson } from "../../text.ts";
 import { scorersFor, startScoring } from "../score.ts";
 import { refresh } from "./records.ts";
 import { type At, base, GateAnswer, lineOf, type State, visitId } from "./state.ts";

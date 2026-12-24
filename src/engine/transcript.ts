@@ -1,6 +1,6 @@
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import type { TranscriptItem } from "../contracts.ts";
-import { clip } from "./prompts.ts";
+import { clip } from "../text.ts";
 
 /**
  * What a person reads of a conversation, from its entries oldest first. Secrets are blanked out before anything is cut:

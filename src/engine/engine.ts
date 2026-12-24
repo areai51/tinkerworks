@@ -17,16 +17,16 @@ import type { Gate, Runner, Task, TranscriptItem } from "../contracts.ts";
 import { message, UserError } from "../errors.ts";
 import type { SandboxRef } from "../sandbox/types.ts";
 import { newId, type RunRecord } from "../store.ts";
+import { clip } from "../text.ts";
 import { createHost, type EngineOptions } from "./host.ts";
+import { retire, strandUnmerged } from "./machine.ts";
 import { modelRef } from "./models.ts";
-import { clip } from "./prompts.ts";
 import { replyOf } from "./replies.ts";
 import { close } from "./run/records.ts";
 import { GateAnswer, SeatDoc } from "./run/state.ts";
 import { defineRunTask } from "./run/task.ts";
 import { defineScoreTask } from "./score.ts";
 import { transcriptItems } from "./transcript.ts";
-import { workspacePatch } from "./workspace.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -77,42 +77,34 @@ export async function openEngine(options: EngineOptions) {
 		context,
 	);
 
-	/**
-	 * The machine of a task whose durable task ended without clearing up: saves its work, then lets it go. Returns what
-	 * to add to the reason when it stays instead, because it may hold the only copy of the work.
-	 */
-	const salvage = async (record: RunRecord): Promise<string> => {
-		const { sandbox, bases } = store.get("run", record.id) ?? record;
-		// A release on record means the work was collected before.
-		if (!sandbox || store.get("release", `${sandbox.provider}:${sandbox.id}`)) return "";
-		try {
-			if (store.list("stageRun", record.taskId).some((run) => run.status === "branching")) throw new Error("its parallel branches were still at work");
-			if (bases) await host.savePatch(record.taskId, await workspacePatch(await host.sandboxEnv(sandbox, []), bases));
-		} catch (error) {
-			return `\nThe work is still in the ${sandbox.provider} sandbox ${sandbox.id}: ${message(error)}`;
-		}
-		// A closed engine writes nothing more; the next start does this again.
-		if (!closed) await host.releaseSandbox(sandbox).catch((error: unknown) => options.log?.(`Could not remove sandbox ${sandbox.id}: ${message(error)}`));
-		return "";
+	/** For a durable task that ended without clearing up. Returns what its records say about why it ended. */
+	const salvage = async (record: RunRecord, reason: string): Promise<string> => {
+		strandUnmerged(store, record.taskId, store.list("stageRun", record.taskId), "Its parallel branches were still at work");
+		const report = (error: unknown) => options.log?.(`Could not clear up the machine of task ${record.taskId}: ${message(error)}`);
+		return (await retire(host, record.taskId, { reason, report, stopped: () => closed })) ?? reason;
 	};
 
+	/** By task id. */
+	const following = new Map<string, Promise<void>>();
 	/** Settles the records if the durable task ends without doing so itself: a fault, or a crash loop. */
 	const follow = (record: RunRecord) => {
-		harness.waitForTask(record.harnessTaskId as TaskId, context).then(
+		const followed = harness.waitForTask(record.harnessTaskId as TaskId, context).then(
 			async ({ state }) => {
 				const { outcome } = state;
 				const unfinished = () => !closed && store.get("task", record.taskId)?.finishedAt === undefined;
 				if (unfinished() && outcome.status !== "completed") {
 					const detail = "error" in outcome && outcome.error ? `: ${outcome.error.message}` : "";
-					const kept = await salvage(record);
+					const reason = await salvage(record, `The run ended unexpectedly (${outcome.status})${detail}`);
 					// The records are closed last, so a start after a crash in between follows the task again.
-					if (unfinished()) close(store, record.taskId, outcome.status === "aborted" ? "cancelled" : "failed", `The run ended unexpectedly (${outcome.status})${detail}${kept}`);
+					if (unfinished()) close(store, record.taskId, outcome.status === "aborted" ? "cancelled" : "failed", reason);
 				}
 				if (!closed) pump();
 			},
 			// The harness closed; the next start follows the task again.
 			() => undefined,
 		).catch((error: unknown) => options.log?.(`Could not settle task ${record.taskId}: ${message(error)}`));
+		following.set(record.taskId, followed);
+		return followed;
 	};
 
 	/** Creates the durable task and starts it. The harness ids are recorded before anything can be asked about them. */
@@ -231,8 +223,9 @@ export async function openEngine(options: EngineOptions) {
 			if (record) {
 				await harness.abortTask(record.harnessTaskId as TaskId, context);
 				await harness.waitForTask(record.harnessTaskId as TaskId, context);
-			}
-			if (taskOrThrow(id).finishedAt === undefined) close(store, id, "cancelled");
+				// A run that faulted closes no records itself; its follower does, once it has seen to the machine.
+				await following.get(id);
+			} else close(store, id, "cancelled");
 			void pump();
 			return taskOrThrow(id);
 		},

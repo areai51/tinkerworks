@@ -1,7 +1,7 @@
 import { parseDocument } from "yaml";
 import type { Factory, Finding, FindingKind, ImproveView, Proposal, Validator, ValidatorMode } from "../contracts.ts";
 import type { Engine } from "../engine/engine.ts";
-import { clip, parseJson } from "../engine/prompts.ts";
+import { clip, parseJson } from "../text.ts";
 import { proveValidator } from "../engine/validators.ts";
 import { message, UserError } from "../errors.ts";
 import type { FileChange } from "../factory/files.ts";

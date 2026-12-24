@@ -3,21 +3,24 @@ import { message } from "../../errors.ts";
 import { stageOf } from "../blueprint.ts";
 import { type Conflict, type Fork, forkWorkspace, mergeBranches } from "../branches.ts";
 import type { Host } from "../host.ts";
-import { clip, partsOf, splitPrompt } from "../prompts.ts";
+import { strand, strandUnmerged } from "../machine.ts";
+import { partsOf, splitPrompt } from "../prompts.ts";
+import { clip } from "../../text.ts";
+import { workspacePatch } from "../workspace.ts";
 import { answersFor, cancelOpen, enter, refresh, visible } from "./records.ts";
 import { type At, base, type Branch, branchPath, type Runtime, visitId, within } from "./state.ts";
-import { ask, ASK_TRIES, fail, go, PAUSE_POLL_MS, reply, seat, strand, type Turn } from "./turn.ts";
+import { ask, ASK_TRIES, fail, go, PAUSE_POLL_MS, reply, seat, type Turn } from "./turn.ts";
 
 const MERGE_TRIES = 3;
 
 /** Merges the branches; also used when the task ends early, so that finished pieces are not lost. */
-export const merge = async (host: Host, state: At<"join">) => {
+const merge = async (host: Host, state: At<"join">) => {
 	const sandbox = state.sandbox!;
 	return mergeBranches(await host.sandboxEnv(sandbox, []), sandbox.cwd, state.fork, async (cwd) => host.sandboxEnv({ ...sandbox, cwd }, []));
 };
 
 /** A merge starts over each time, so a passing fault of the machine or its connection costs nothing. */
-export const mergeAgain = async (host: Host, runtime: Runtime, state: At<"join">) => {
+const mergeAgain = async (host: Host, runtime: Runtime, state: At<"join">) => {
 	for (let tries = 1; ; tries++) {
 		try {
 			return await merge(host, state);
@@ -26,6 +29,40 @@ export const mergeAgain = async (host: Host, runtime: Runtime, state: At<"join">
 		}
 	}
 };
+
+const couldNotMerge = (state: At<"join">, error: unknown) => `Could not merge the branches, whose copies are in ${state.fork.root}: ${message(error)}`;
+
+/**
+ * A clashed file keeps git's markers or only one side in the workspace, so what each branch that clashed had is saved
+ * on its own, under its line of work. Returns the conflicts, saying which sides could not be saved.
+ */
+async function saveClashes({ host, runtime, input }: Turn, state: At<"join">, conflicts: Conflict[]): Promise<Conflict[]> {
+	const unsaved = new Set<number>();
+	for (const branch of new Set(conflicts.map((conflict) => conflict.branch))) {
+		try {
+			const env = await host.sandboxEnv({ ...state.sandbox!, cwd: state.fork.copies[branch - 1]! }, []);
+			await host.savePatch(`${input.taskId}.${branchPath(input.branch, state.visit, branch - 1)}`, await workspacePatch(env, state.bases!));
+		} catch (error) {
+			runtime.report(error);
+			unsaved.add(branch);
+		}
+	}
+	return conflicts.map((conflict) => (unsaved.has(conflict.branch) ? { ...conflict, unsaved: true } : conflict));
+}
+
+/** For a task that is being cancelled: merges what there is, or notes that the copies are all there is. */
+export async function mergeKeeping(turn: Turn, state: At<"join">): Promise<Conflict[]> {
+	const { host, runtime, input } = turn;
+	try {
+		return await saveClashes(turn, state, await mergeAgain(host, runtime, state));
+	} catch (error) {
+		// Cut off by a closing server: this runs again.
+		if (runtime.signal.aborted) throw error;
+		runtime.report(error);
+		strand(host.store, input.taskId, couldNotMerge(state, error));
+		return [];
+	}
+}
 
 /** Enters a parallel stage: works out the pieces. */
 export async function fork(turn: Turn, state: At<"fork">) {
@@ -100,22 +137,18 @@ function reportsOf({ host: { store }, input, task }: Turn, state: At<"join">, pa
 	return reports.join("\n\n");
 }
 
-/**
- * Ends the records of a branch that died without ending them. Says whether one is still "branching": it has copies
- * nobody has merged.
- */
-function endBranches({ host: { store }, task }: Turn, paths: string[], outcomes: Outcomes): boolean {
-	let stranded = false;
+/** Ends the records of a branch that died without ending them. */
+function endBranches({ host: { store }, task }: Turn, paths: string[], outcomes: Outcomes) {
+	const inside = (path: string) => store.list("stageRun", task.id).filter((visit) => within(visit.branch, path));
+	// Before any visit is closed, or nothing would say so if this stopped half way.
+	strandUnmerged(store, task.id, paths.flatMap(inside));
 	for (const [index, path] of paths.entries()) {
-		const inside = store.list("stageRun", task.id).filter((visit) => within(visit.branch, path));
-		stranded ||= inside.some((visit) => visit.status === "branching");
 		const status = outcomes[index]!.status === "aborted" ? "cancelled" : "failed";
-		for (const visit of inside) {
+		for (const visit of inside(path)) {
 			if (visit.finishedAt === undefined) store.put("stageRun", { ...visit, status, finishedAt: Date.now() });
 			cancelOpen(store, store.list("gate", task.id).filter((gate) => gate.stageRunId === visit.id));
 		}
 	}
-	return stranded;
 }
 
 /** Why the stage failed, if one of its branches did. */
@@ -139,16 +172,18 @@ export async function join(turn: Turn, state: At<"join">) {
 		conflicts = await mergeAgain(host, runtime, state);
 	} catch (error) {
 		if (runtime.signal.aborted) throw error;
-		return strand(turn, state, `Could not merge the branches, whose copies are in ${state.fork.root}: ${message(error)}`);
+		const why = couldNotMerge(state, error);
+		strand(store, input.taskId, why);
+		return fail(turn, state, why);
 	}
+	conflicts = await saveClashes(turn, state, conflicts);
 	const paths = state.parts.map((_part, index) => branchPath(input.branch, state.visit, index));
 	const reports = reportsOf(turn, state, paths);
-	const stranded = endBranches(turn, paths, outcomes);
-	// A stranded branch stays "branching", which tells the task that divided it.
-	if (!stranded || !input.branch) store.patch("stageRun", visitId(input, state.visit), { status: "checking", output: reports });
+	endBranches(turn, paths, outcomes);
+	store.patch("stageRun", visitId(input, state.visit), { status: "checking", output: reports });
 	refresh(store, task.id);
+	const merged: At<"join"> = { ...state, ...(conflicts.length > 0 && { conflicts }) };
 	const failure = failureOf(state, outcomes);
-	if (stranded) return strand(turn, state, failure ?? "A part could not merge its own parts");
-	if (failure !== undefined) return fail(turn, state, failure);
-	await go(turn, { ...base(state), ...(conflicts.length > 0 && { conflicts }), phase: "check", stage: state.stage, attempt: 1 });
+	if (failure !== undefined) return fail(turn, merged, failure);
+	await go(turn, { ...base(merged), phase: "check", stage: state.stage, attempt: 1 });
 }

@@ -1,7 +1,7 @@
 import { stringify } from "yaml";
 import type { Factory, Finding } from "../contracts.ts";
 import { leafStages } from "../engine/blueprint.ts";
-import { clip } from "../engine/prompts.ts";
+import { clip } from "../text.ts";
 import type { Store } from "../store.ts";
 
 export const INSTRUCTIONS = `You write checks for a software factory: small POSIX sh scripts that find one kind of mistake in a workspace, so that it is caught right after the stage that made it.

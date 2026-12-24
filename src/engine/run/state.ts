@@ -54,7 +54,7 @@ export type State = Base &
 		| { phase: "gate"; stage: string; attempt: number; index: number }
 		| { phase: "gateJudged"; stage: string; attempt: number; index: number; tries: number }
 		| { phase: "answered"; stage: string; attempt: number; index: number; gateId: string }
-		| { phase: "finish"; error?: string; collected?: true }
+		| { phase: "finish"; error?: string }
 	);
 /** The state in phase `P`. */
 export type At<P extends State["phase"]> = Extract<State, { phase: P }>;

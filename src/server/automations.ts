@@ -1,7 +1,7 @@
 import { Cron } from "croner";
 import type { Automation, Factory } from "../contracts.ts";
 import type { Engine } from "../engine/engine.ts";
-import { clip } from "../engine/prompts.ts";
+import { clip } from "../text.ts";
 
 /** Starts tasks on a schedule or a webhook, always on the factory as it is at that moment. */
 export function createAutomations(engine: Engine, onError: (error: unknown) => void) {
