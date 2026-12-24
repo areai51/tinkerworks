@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -40,9 +41,14 @@ type Row = { data: string };
  * One table of JSON records. Every write is an upsert on an id derived from the work (task, visit, attempt), so a phase
  * that runs again after a crash rewrites its records instead of adding new ones.
  */
+/** One record as it was written. The kind says what the record is. */
+export type Change = { [K in keyof Kinds]: { kind: K; record: Kinds[K] } }[keyof Kinds];
+
+export const newId = () => randomUUID().slice(0, 8);
+
 export class Store {
 	#db: DatabaseSync;
-	#listeners = new Set<(kind: keyof Kinds, record: Kinds[keyof Kinds]) => void>();
+	#listeners = new Set<(change: Change) => void>();
 
 	#redact: (text: string) => string;
 
@@ -69,7 +75,7 @@ export class Store {
 				"INSERT INTO records (kind, id, task_id, data) VALUES (?, ?, ?, ?) ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data",
 			)
 			.run(kind, id, taskId, JSON.stringify(record, (_key, value) => (typeof value === "string" ? this.#redact(value) : value)));
-		for (const listener of this.#listeners) listener(kind, record);
+		for (const listener of this.#listeners) listener({ kind, record } as Change);
 		return record;
 	}
 
@@ -94,7 +100,7 @@ export class Store {
 		return rows.map((row) => JSON.parse(row.data) as Kinds[K]);
 	}
 
-	onChange(listener: (kind: keyof Kinds, record: Kinds[keyof Kinds]) => void): () => void {
+	onChange(listener: (change: Change) => void): () => void {
 		this.#listeners.add(listener);
 		return () => this.#listeners.delete(listener);
 	}

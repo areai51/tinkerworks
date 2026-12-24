@@ -17,23 +17,15 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { obj, str } from "@earendil-works/pi-schema";
 import type { Factory, Gate, Runner, SandboxProviderName, Task, TranscriptItem } from "../contracts.ts";
+import { message, UserError } from "../errors.ts";
 import type { SandboxProvider, SandboxRef } from "../sandbox/types.ts";
-import type { RunRecord, Store } from "../store.ts";
+import { newId, type RunRecord, type Store } from "../store.ts";
 import { modelRef } from "./models.ts";
-import { answerText, createTasks, GateAnswer, type Host, message, newId, SeatDoc } from "./run.ts";
+import { answerText, createTasks, GateAnswer, type Host, SeatDoc } from "./run.ts";
 import { clip } from "./prompts.ts";
 import { workspacePatch } from "./workspace.ts";
 
 const context = BACKGROUND_CONTEXT;
-
-export class UserError extends Error {
-	status: 400 | 404 | 409;
-	constructor(status: 400 | 404 | 409, message: string) {
-		super(message);
-		this.name = "UserError";
-		this.status = status;
-	}
-}
 
 export interface EngineOptions {
 	dataDir: string;
@@ -211,8 +203,8 @@ export async function openEngine(options: EngineOptions) {
 		return pumping;
 	};
 	// A task that starts waiting for a person frees its place.
-	const unsubscribe = store.onChange((kind, record) => {
-		if (kind === "task" && ["waiting", "done", "failed", "cancelled"].includes((record as Task).status)) void pump();
+	const unsubscribe = store.onChange(({ kind, record }) => {
+		if (kind === "task" && ["waiting", "done", "failed", "cancelled"].includes(record.status)) void pump();
 	});
 
 	/** After a restart: pair live durable tasks with their records, then carry on. */

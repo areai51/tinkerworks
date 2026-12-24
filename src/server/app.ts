@@ -51,8 +51,8 @@ export async function openApp(options: { factoryRoot: string; dataDir: string; l
 	const store = new Store(join(dataDir, "factory.sqlite"), redact);
 	// Kept in memory, as redact runs on every write. Read before the engine resumes anything.
 	for (const factory of store.list("factory")) for (const name of secretsOf(factory)) taskSecrets.add(name);
-	store.onChange((kind, record) => {
-		if (kind === "factory") for (const name of secretsOf(record as Factory)) taskSecrets.add(name);
+	store.onChange(({ kind, record }) => {
+		if (kind === "factory") for (const name of secretsOf(record)) taskSecrets.add(name);
 	});
 	const sandboxes = sandboxProviders(dataDir);
 	const engine = await openEngine({
@@ -95,12 +95,12 @@ export async function openApp(options: { factoryRoot: string; dataDir: string; l
 	improver.analyze();
 
 	const ended = new Set(store.list("task").filter((task) => task.finishedAt !== undefined).map((task) => task.id));
-	const unsubscribe = store.onChange((kind, record) => {
+	const unsubscribe = store.onChange(({ kind, record }) => {
 		if (kind === "finding" || kind === "proposal") emit({ topic: "improve" });
-		else if (kind === "task") emit({ topic: "task", id: (record as { id: string }).id });
+		else if (kind === "task") emit({ topic: "task", id: record.id });
 		else if (kind === "flag") emit({ topic: "task" });
-		else if ("taskId" in record) emit({ topic: "task", id: (record as { taskId: string }).taskId });
-		if (kind === "task" && "finishedAt" in record && record.finishedAt !== undefined && !ended.has(record.id)) {
+		else if ("taskId" in record) emit({ topic: "task", id: record.taskId });
+		if (kind === "task" && record.finishedAt !== undefined && !ended.has(record.id)) {
 			ended.add(record.id);
 			review();
 		} else if (kind === "score") review();

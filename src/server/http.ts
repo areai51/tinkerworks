@@ -8,7 +8,7 @@ import { getCookie, setCookie } from "hono/cookie";
 import { secureHeaders } from "hono/secure-headers";
 import { streamSSE } from "hono/streaming";
 import type { FactoryView, Overview, TaskDetail, TaskStatus, ValidatorMode } from "../contracts.ts";
-import { UserError } from "../engine/engine.ts";
+import { UserError } from "../errors.ts";
 import { BadPathError, ConflictError, InvalidFactoryError, readFactoryFile } from "../factory/files.ts";
 import type { App } from "./app.ts";
 

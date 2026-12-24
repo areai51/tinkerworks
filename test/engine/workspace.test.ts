@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test, type TestContext } from "node:test";
 import { blockedReason, gateChoices, parseJson } from "../../src/engine/prompts.ts";
-import { prepareWorkspace, runValidator, workspacePatch } from "../../src/engine/workspace.ts";
+import { runValidator } from "../../src/engine/validators.ts";
+import { prepareWorkspace, workspacePatch } from "../../src/engine/workspace.ts";
 import { localSandboxes } from "../../src/sandbox/local.ts";
 
 async function workspace(t: TestContext) {

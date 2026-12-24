@@ -1,12 +1,12 @@
 import { parseDocument, stringify } from "yaml";
 import type { Factory, Finding, FindingKind, ImproveView, Proposal, Validator, ValidatorMode } from "../contracts.ts";
 import { leafStages } from "../engine/blueprint.ts";
-import { type Engine, UserError } from "../engine/engine.ts";
+import type { Engine } from "../engine/engine.ts";
 import { clip, parseJson } from "../engine/prompts.ts";
-import { message, newId } from "../engine/run.ts";
-import { proveValidator } from "../engine/workspace.ts";
+import { proveValidator } from "../engine/validators.ts";
+import { message, UserError } from "../errors.ts";
 import type { FileChange } from "../factory/files.ts";
-import type { Store } from "../store.ts";
+import { newId, type Store } from "../store.ts";
 import { type History, observe, recent, reconcile, stageStats, validatorStats } from "./analyze.ts";
 
 const DRAFT_TRIES = 3;

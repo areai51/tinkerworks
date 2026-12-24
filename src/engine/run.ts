@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type { Context } from "@earendil-works/chord/context";
 import {
 	AssistantEntry,
@@ -16,6 +15,7 @@ import {
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { obj, str } from "@earendil-works/pi-schema";
 import type { CheckResult, Factory, Gate, Runner, Score, Scorer, StageRun, StageSpec, Task, Validator } from "../contracts.ts";
+import { message } from "../errors.ts";
 import type { SandboxRef } from "../sandbox/types.ts";
 import type { Store } from "../store.ts";
 import { type Conflict, type Fork, forkWorkspace, markedFiles, mergeBranches } from "./branches.ts";
@@ -36,7 +36,8 @@ import {
 	stagePrompt,
 	workerInstructions,
 } from "./prompts.ts";
-import { must, prepareWorkspace, runValidator, workspacePatch } from "./workspace.ts";
+import { runValidator } from "./validators.ts";
+import { must, prepareWorkspace, workspacePatch } from "./workspace.ts";
 
 /** What the durable tasks need from the process that hosts them. Looked up at each phase, never stored. */
 export interface Host {
@@ -951,9 +952,3 @@ export async function answerText(harness: Harness, conversationId: ConversationI
 	if (message?.role !== "assistant") return "";
 	return message.content.map((part) => (part.type === "text" ? part.text : "")).join("");
 }
-
-export function message(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
-
-export const newId = () => randomUUID().slice(0, 8);

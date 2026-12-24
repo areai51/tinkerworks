@@ -153,7 +153,7 @@ describe("nothing is lost", { concurrency: true }, () => {
 			},
 			{ validators: { v: check } },
 		);
-		started.world.store.onChange((kind, record) => {
+		started.world.store.onChange(({ kind, record }) => {
 			if (kind === "stageRun" && "status" in record && record.status === "checking") armed = true;
 		});
 		return started;
@@ -200,7 +200,7 @@ describe("nothing is lost", { concurrency: true }, () => {
 
 	test("a task that faults while its branches are at work keeps its machine", async (t) => {
 		const { world, ended, released } = await setup(t, two, flat, {});
-		world.store.onChange((kind, record) => {
+		world.store.onChange(({ kind, record }) => {
 			if (kind === "stageRun" && "status" in record && record.status === "branching") throw new Error("boom");
 		});
 		const task = await ended(world.engine.create({ prompt: "Go" }).id);
@@ -229,7 +229,7 @@ describe("nothing is lost", { concurrency: true }, () => {
 			},
 			{ validators: { v: check } },
 		);
-		world.store.onChange((kind, record) => {
+		world.store.onChange(({ kind, record }) => {
 			if (kind === "stageRun" && "part" in record && record.part === "two" && record.status === "checking") armed = true;
 		});
 		const task = await ended(world.engine.create({ prompt: "Go" }).id);
