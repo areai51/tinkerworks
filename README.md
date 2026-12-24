@@ -115,8 +115,9 @@ npm run dev:web       # web app with hot reload, next to a running server
 | Where | What |
 | --- | --- |
 | `src/contracts.ts` | Shared types and the HTTP API |
-| `src/factory/` | Reads, checks and edits factory files |
-| `src/engine/` | The blueprint as a durable state machine; workspaces; parallel branches and their merge; running checks |
+| `src/factory/` | Reads, checks and edits factory files; `parts/` has one reader per component |
+| `src/engine/` | Starts, stops and recovers tasks; workspaces; parallel branches and their merge; running checks; scoring |
+| `src/engine/run/` | The blueprint as a durable state machine: `task.ts` lists the phases, the other files hold them |
 | `src/improve/` | Facts → findings → proven checks |
 | `src/sandbox/` | Sandbox providers |
 | `src/server/`, `web/` | HTTP API and the web app |
