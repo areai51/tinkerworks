@@ -1,7 +1,5 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { Models } from "@earendil-works/pi-ai";
 import {
 	configure,
 	type ConversationId,
@@ -9,85 +7,38 @@ import {
 	defineExtension,
 	defineTool,
 	Harness,
-	type Report,
 	type TaskId,
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { obj, str } from "@earendil-works/pi-schema";
-import type { Factory, Gate, Runner, SandboxProviderName, Task, TranscriptItem } from "../contracts.ts";
+import type { Gate, Runner, Task, TranscriptItem } from "../contracts.ts";
 import { message, UserError } from "../errors.ts";
-import type { SandboxProvider, SandboxRef } from "../sandbox/types.ts";
-import { newId, type RunRecord, type Store } from "../store.ts";
+import type { SandboxRef } from "../sandbox/types.ts";
+import { newId, type RunRecord } from "../store.ts";
+import { createHost, type EngineOptions } from "./host.ts";
 import { modelRef } from "./models.ts";
-import { answerText, createTasks, GateAnswer, type Host, SeatDoc } from "./run.ts";
 import { clip } from "./prompts.ts";
+import { replyOf } from "./replies.ts";
+import { close } from "./run/records.ts";
+import { GateAnswer, SeatDoc } from "./run/state.ts";
+import { defineRunTask } from "./run/task.ts";
+import { defineScoreTask } from "./score.ts";
+import { transcriptItems } from "./transcript.ts";
 import { workspacePatch } from "./workspace.ts";
 
 const context = BACKGROUND_CONTEXT;
 
-export interface EngineOptions {
-	dataDir: string;
-	store: Store;
-	sandboxes: Record<SandboxProviderName, SandboxProvider>;
-	/** The factory files as they are, or undefined while they have errors: no new work starts then. */
-	factory: () => Factory | undefined;
-	/** The last version without errors. Its checks keep guarding work under way while the files are broken. */
-	lastGood: () => Factory | undefined;
-	models: () => Models;
-	/** Value of a secret by name. */
-	secret: (name: string) => string | undefined;
-	/** Replaces secret values in text that is kept or shown. */
-	redact: (text: string) => string;
-	onReport?: (report: Report) => void;
-	log?: (line: string) => void;
-}
-
 export type Engine = Awaited<ReturnType<typeof openEngine>>;
 
 export async function openEngine(options: EngineOptions) {
-	const { store, sandboxes, dataDir } = options;
-	const patches = join(dataDir, "patches");
-	await mkdir(patches, { recursive: true });
+	const { store, dataDir } = options;
 	let harness: Harness;
-
-	const variables = (names: string[]) =>
-		Object.fromEntries(names.flatMap((name) => (options.secret(name) === undefined ? [] : [[name, options.secret(name)!]])));
-
-	const factoryOf = (task: Task): Factory => {
-		const factory = store.get("factory", task.factoryRevision);
-		if (!factory) throw new Error(`Factory revision ${task.factoryRevision} is not stored`);
-		return factory;
-	};
-
-	const release = async (ref: SandboxRef) => {
-		const record = { id: `${ref.provider}:${ref.id}`, ref, done: false };
-		store.put("release", record);
-		await sandboxes[ref.provider].destroy(ref);
-		store.put("release", { ...record, done: true });
-	};
-
-	const host: Host = {
-		store,
-		harness: () => harness,
-		current: options.lastGood,
-		factoryOf,
-		paused: () => paused(),
-		async createSandbox(task, runner) {
-			const provider = sandboxes[runner.provider];
-			const missing = provider.unavailable();
-			if (missing) throw new Error(`The sandbox "${runner.provider}" is not available: ${missing}`);
-			return provider.create(task.id, runner);
-		},
-		sandboxEnv: async (ref, secrets) => sandboxes[ref.provider].env(ref, variables(secrets)),
-		// A local workspace is a folder the person may want to look at; a cloud machine costs money until it is gone.
-		releaseSandbox: async (ref) => (ref.provider === "local" ? undefined : release(ref)),
-		savePatch: (line, patch) => writeFile(join(patches, `${line}.patch`), options.redact(patch)),
-		readPatch: (line) => readFile(join(patches, `${line}.patch`), "utf8").catch(() => ""),
-		hasSecret: (name) => options.secret(name) !== undefined,
-	};
-	const { RunTask, ScoreTask, close } = createTasks(host);
+	const host = createHost(options, () => harness);
+	const { factoryOf, paused } = host;
+	const ScoreTask = defineScoreTask(host);
+	const RunTask = defineRunTask(host, ScoreTask);
 
 	const skill = defineTool({
 		name: "skill",
@@ -126,8 +77,6 @@ export async function openEngine(options: EngineOptions) {
 		context,
 	);
 
-	const paused = () => store.get("flag", "paused")?.on ?? false;
-
 	/**
 	 * The machine of a task whose durable task ended without clearing up: saves its work, then lets it go. Returns what
 	 * to add to the reason when it stays instead, because it may hold the only copy of the work.
@@ -157,7 +106,7 @@ export async function openEngine(options: EngineOptions) {
 					const detail = "error" in outcome && outcome.error ? `: ${outcome.error.message}` : "";
 					const kept = await salvage(record);
 					// The records are closed last, so a start after a crash in between follows the task again.
-					if (unfinished()) close(record.taskId, outcome.status === "aborted" ? "cancelled" : "failed", `The run ended unexpectedly (${outcome.status})${detail}${kept}`);
+					if (unfinished()) close(store, record.taskId, outcome.status === "aborted" ? "cancelled" : "failed", `The run ended unexpectedly (${outcome.status})${detail}${kept}`);
 				}
 				if (!closed) pump();
 			},
@@ -196,7 +145,7 @@ export async function openEngine(options: EngineOptions) {
 					await launch(next);
 				} catch (error) {
 					if (closed) return;
-					close(next.id, "failed", `Could not start: ${message(error)}`);
+					close(store, next.id, "failed", `Could not start: ${message(error)}`);
 				}
 			}
 		});
@@ -233,7 +182,7 @@ export async function openEngine(options: EngineOptions) {
 			else store.patch("task", task.id, { status: "queued" });
 		}
 		for (const { ref, done } of store.list("release")) {
-			if (!done) void release(ref).catch((error: unknown) => options.log?.(`Could not remove sandbox ${ref.id}: ${message(error)}`));
+			if (!done) void host.release(ref).catch((error: unknown) => options.log?.(`Could not remove sandbox ${ref.id}: ${message(error)}`));
 		}
 		harness.resume();
 		await pump();
@@ -246,33 +195,32 @@ export async function openEngine(options: EngineOptions) {
 		return task;
 	};
 
-	return {
-		harness,
-		host,
+	/** Queues a task on the factory as it is now. */
+	const create = (input: { title?: string; prompt: string; source?: string; entryStage?: string }): Task => {
+		const factory = options.factory();
+		if (!factory) throw new UserError(409, "The factory files have errors. Fix them before starting work.");
+		const prompt = input.prompt.trim();
+		if (!prompt) throw new UserError(400, "Say what has to be done");
+		const title = input.title?.trim() || clip(prompt.split("\n")[0]!, 80).slice(0, 80);
+		if (!store.get("factory", factory.revision)) store.put("factory", factory, factory.revision);
+		const task = store.put("task", {
+			id: newId(),
+			title,
+			prompt,
+			source: input.source ?? "user",
+			...(input.entryStage !== undefined && { entryStage: input.entryStage }),
+			status: "queued",
+			factoryRevision: factory.revision,
+			createdAt: Date.now(),
+			costUsd: 0,
+			tokens: 0,
+		});
+		void pump();
+		return task;
+	};
 
-		/** Queues a task on the factory as it is now. */
-		create(input: { title?: string; prompt: string; source?: string; entryStage?: string }): Task {
-			const factory = options.factory();
-			if (!factory) throw new UserError(409, "The factory files have errors. Fix them before starting work.");
-			const prompt = input.prompt.trim();
-			if (!prompt) throw new UserError(400, "Say what has to be done");
-			const title = input.title?.trim() || clip(prompt.split("\n")[0]!, 80).slice(0, 80);
-			if (!store.get("factory", factory.revision)) store.put("factory", factory, factory.revision);
-			const task = store.put("task", {
-				id: newId(),
-				title,
-				prompt,
-				source: input.source ?? "user",
-				...(input.entryStage !== undefined && { entryStage: input.entryStage }),
-				status: "queued",
-				factoryRevision: factory.revision,
-				createdAt: Date.now(),
-				costUsd: 0,
-				tokens: 0,
-			});
-			void pump();
-			return task;
-		},
+	return {
+		create,
 
 		async cancel(id: string): Promise<Task> {
 			const task = taskOrThrow(id);
@@ -284,7 +232,7 @@ export async function openEngine(options: EngineOptions) {
 				await harness.abortTask(record.harnessTaskId as TaskId, context);
 				await harness.waitForTask(record.harnessTaskId as TaskId, context);
 			}
-			if (taskOrThrow(id).finishedAt === undefined) close(id, "cancelled");
+			if (taskOrThrow(id).finishedAt === undefined) close(store, id, "cancelled");
 			void pump();
 			return taskOrThrow(id);
 		},
@@ -295,7 +243,7 @@ export async function openEngine(options: EngineOptions) {
 			if (task.entryStage !== undefined && !options.factory()?.blueprint.stages[task.entryStage]) {
 				throw new UserError(409, `The stage "${task.entryStage}" this task started at no longer exists`);
 			}
-			return this.create({ title: task.title, prompt: task.prompt, ...(task.entryStage !== undefined && { entryStage: task.entryStage }) });
+			return create({ title: task.title, prompt: task.prompt, ...(task.entryStage !== undefined && { entryStage: task.entryStage }) });
 		},
 
 		async answer(gateId: string, text: string): Promise<Gate> {
@@ -329,35 +277,17 @@ export async function openEngine(options: EngineOptions) {
 			const conversation = await harness.conversation(Number(run.conversationId) as ConversationId, context);
 			if (!conversation) return [];
 			const page = await conversation.entries({ order: "descending" }, 400, undefined, context);
-			const items = [...page.items].reverse().flatMap((entry) =>
-				(entry.model ?? []).flatMap((part, index): TranscriptItem[] => {
-					const id = `${entry.id}.${index}`;
-					if (part.role === "system") return [];
-					const text = typeof part.content === "string" ? part.content : part.content.map((item) => (item.type === "text" ? item.text : "")).join("");
-					if (part.role === "toolResult") return [{ id, role: "tool", tool: part.toolName, text: clip(text, 20_000), isError: part.isError }];
-					if (part.role === "user") return [{ id, role: "user", text }];
-					if (part.role !== "assistant") return [];
-					const calls = part.content.flatMap((item, call): TranscriptItem[] =>
-						item.type === "toolCall" ? [{ id: `${id}.${call}`, role: "assistant", tool: item.name, args: clip(JSON.stringify(item.arguments), 4_000), text: "" }] : [],
-					);
-					const failure = part.errorMessage ? [{ id: `${id}.error`, role: "assistant" as const, text: part.errorMessage, isError: true }] : [];
-					return [...(text ? [{ id, role: "assistant" as const, text }] : []), ...calls, ...failure];
-				}),
-			);
-			return items.map((item) => ({ ...item, text: options.redact(item.text), ...(item.args !== undefined && { args: options.redact(item.args) }) }));
+			return transcriptItems([...page.items].reverse(), options.redact);
 		},
 
 		/** A sandbox apart from any task, gone when `use` is done. */
 		async withSandbox<T>(key: string, runner: Runner, use: (env: ExecutionEnv) => Promise<T>): Promise<T> {
-			const provider = sandboxes[runner.provider];
-			const missing = provider.unavailable();
-			if (missing) throw new Error(`The sandbox "${runner.provider}" is not available: ${missing}`);
-			const ref = await provider.create(key, runner);
+			const ref = await host.createSandbox(key, runner);
 			store.put("release", { id: `${ref.provider}:${ref.id}`, ref, done: false });
 			try {
-				return await use(await provider.env(ref, {}));
+				return await use(await host.sandboxEnv(ref, []));
 			} finally {
-				await release(ref);
+				await host.release(ref);
 			}
 		},
 
@@ -369,10 +299,9 @@ export async function openEngine(options: EngineOptions) {
 			);
 			return async (content) => {
 				const settled = await (await conversation.submit({ type: "input", content }, context)).wait(context);
-				if (settled.status !== "done" || settled.type !== "input") {
-					throw new Error(`The model gave no answer (${"reason" in settled ? settled.reason : settled.status})`);
-				}
-				return answerText(harness, conversation.id, settled.answer as never, context);
+				const reply = await replyOf(harness, settled, context);
+				if ("reason" in reply) throw new Error(`The model gave no answer (${reply.reason})`);
+				return reply.text;
 			};
 		},
 

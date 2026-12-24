@@ -18,7 +18,7 @@ const validator = (script: string, mode: Validator["mode"] = "blocking"): Valida
 	slug: "has-file", description: "", stages: ["build"], mode, origin: "human", timeoutSeconds: 10, script, fixtures: { good: {}, bad: {} },
 });
 
-const setup = (t: TestContext, reply: (request: FakeRequest) => FakeReply | Promise<FakeReply>, build: (url: string) => Factory, more: { cloud?: SandboxProvider; secrets?: Record<string, string> } = {}) =>
+const setup = (t: TestContext, reply: (request: FakeRequest) => FakeReply | Promise<FakeReply>, build: (url: string) => Factory, more: { cloud?: SandboxProvider; secrets?: Record<string, string>; redact?: (text: string) => string } = {}) =>
 	startEngine(t, reply, build, { dirPrefix: "tw-engine-", timeoutMs: 10_000, stopWhenIdle: true, ...more });
 
 // Each test has its own server, folder and engine, so they run side by side.
@@ -45,6 +45,25 @@ describe("engine", { concurrency: true }, () => {
 		const transcript = await world.engine.transcript(run!.id);
 		assert.ok(transcript.some((item) => item.role === "tool" && item.tool === "write"));
 		assert.ok(transcript.at(-1)!.text.includes("Wrote hello.txt"));
+	});
+
+	test("a secret at the cut of a long tool call or result does not show in part", async (t) => {
+		const secret = "SECRETVALUE";
+		// Each places the secret across the point where the transcript cuts the middle out.
+		const content = "0".repeat(2_000 - `{"path":"s.txt","content":"`.length - 5) + secret + "0".repeat(5_000);
+		const command = `printf '%09995d' 0; printf ${secret}; printf '%015000d' 0`;
+		const calls: FakeReply[] = [{ tool: "write", args: { path: "s.txt", content } }, { tool: "bash", args: { command } }];
+		const { world, ended } = await setup(
+			t,
+			({ toolResults }) => calls[toolResults.length] ?? "ok",
+			(url) => makeFactory(url, [stage("build", "builder", [{ stage: "end" }])]),
+			{ redact: (text) => text.replaceAll(secret, "[secret]") },
+		);
+		const task = await ended(world.engine.create({ prompt: "Go" }).id);
+		assert.equal(task.status, "done", task.result);
+		const transcript = await world.engine.transcript(world.store.list("stageRun", task.id)[0]!.id);
+		assert.ok(transcript.some((item) => item.role === "tool" && item.text.includes("characters left out")));
+		assert.doesNotMatch(JSON.stringify(transcript), /SECRE|VALUE/);
 	});
 
 	test("a failing blocking check sends the work back with its output, then lets it through", async (t) => {
