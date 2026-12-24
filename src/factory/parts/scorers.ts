@@ -43,7 +43,10 @@ export function readScorers(
 		const targetWorkers = Array.isArray(data.workers) ? strings(data.workers) : undefined;
 		const targetStages = Array.isArray(data.stages) ? strings(data.stages) : undefined;
 		for (const w of targetWorkers ?? []) if (!workerNames.has(w)) error(path, `worker "${w}" does not exist`);
-		for (const s of targetStages ?? []) if (!Object.hasOwn(stages, s)) error(path, `stage "${s}" does not exist in the blueprint`);
+		for (const s of targetStages ?? []) {
+			if (!Object.hasOwn(stages, s)) error(path, `stage "${s}" does not exist in the blueprint`);
+			else if (stages[s]!.start && !stages[s]!.parallel) error(path, `stage "${s}" is a nested scope: scorers run after leaf stages and parallel stages. Name an inner stage`);
+		}
 		const labels = list(data.labels)
 			.filter(isRaw)
 			.map((l) => {

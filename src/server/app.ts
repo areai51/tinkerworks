@@ -30,12 +30,18 @@ export async function openApp(options: { factoryRoot: string; dataDir: string; l
 
 	/** A worker that holds a secret can print it. Short values are left alone: replacing them would garble ordinary text. */
 	const redact = (text: string) => {
-		for (const name of new Set(Object.values(good?.workers ?? {}).flatMap((worker) => worker.secrets))) {
+		const values = [...new Set([...secretsOf(good), ...taskSecrets])].flatMap((name) => {
 			const value = process.env[name];
-			if (value && value.length >= 8) text = text.replaceAll(value, "[secret]");
-		}
+			// Text such as tool arguments quotes JSON, where quotes, backslashes and line breaks are escaped.
+			return value && value.length >= 8 ? [value, JSON.stringify(value).slice(1, -1)] : [];
+		});
+		// Longest first: a secret that contains another must go as a whole.
+		for (const value of values.sort((a, b) => b.length - a.length)) text = text.replaceAll(value, "[secret]");
 		return text;
 	};
+	const secretsOf = (factory: Factory | undefined) => Object.values(factory?.workers ?? {}).flatMap((worker) => worker.secrets);
+	/** Named by any version a task started on: it may still run, and its transcripts can be read after it ended. */
+	const taskSecrets = new Set<string>();
 
 	const listeners = new Set<(event: ChangeEvent) => void>();
 	const emit = (event: ChangeEvent) => {
@@ -43,6 +49,11 @@ export async function openApp(options: { factoryRoot: string; dataDir: string; l
 	};
 
 	const store = new Store(join(dataDir, "factory.sqlite"), redact);
+	// Kept in memory, as redact runs on every write. Read before the engine resumes anything.
+	for (const factory of store.list("factory")) for (const name of secretsOf(factory)) taskSecrets.add(name);
+	store.onChange((kind, record) => {
+		if (kind === "factory") for (const name of secretsOf(record as Factory)) taskSecrets.add(name);
+	});
 	const sandboxes = sandboxProviders(dataDir);
 	const engine = await openEngine({
 		dataDir,
