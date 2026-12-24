@@ -1,0 +1,6 @@
+description: Runs on this machine. Best for trying the factory out.
+platform:
+  linux:
+    dockerImage: node:26
+x-tinkerworks:
+  provider: local

@@ -1,0 +1,6 @@
+description: Source files contain no placeholder left in place of real code ("rest of the code", "not implemented yet").
+# After each part, and once more on the merged result.
+stages: [code, build]
+mode: shadow
+origin: human
+timeoutSeconds: 60

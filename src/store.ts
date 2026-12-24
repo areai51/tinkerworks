@@ -1,0 +1,102 @@
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { SandboxRef } from "./sandbox/types.ts";
+import type { CheckResult, Factory, Finding, Gate, Proposal, Score, StageRun, Task } from "./contracts.ts";
+
+/** What the UI and the improvement loop read. The harness's own SQLite file stays the source of truth for running work. */
+interface Kinds {
+	task: Task;
+	stageRun: StageRun;
+	check: CheckResult;
+	score: Score;
+	gate: Gate;
+	finding: Finding;
+	proposal: Proposal;
+	/** Factory as it was when a task started, by revision, so edits never change a task under way. */
+	factory: Factory;
+	/** Engine bookkeeping of a task: harness ids and its sandbox. A branch that asks a person has one too, as "<taskId>.<branch>". */
+	run: RunRecord;
+	/** What the conversations of one line of work have cost: the main line by task id, a branch as "<taskId>.<branch>". */
+	spend: { id: string; taskId: string; costUsd: number; tokens: number };
+	flag: { id: string; on: boolean };
+	/** Sandboxes to destroy: written before the attempt, so one that fails or is cut off is tried again at the next start. */
+	release: { id: string; ref: SandboxRef; done: boolean };
+}
+
+export interface RunRecord {
+	id: string;
+	taskId: string;
+	conversationId: number;
+	harnessTaskId: number;
+}
+
+type Row = { data: string };
+
+/**
+ * One table of JSON records. Every write is an upsert on an id derived from the work (task, visit, attempt), so a phase
+ * that runs again after a crash rewrites its records instead of adding new ones.
+ */
+export class Store {
+	#db: DatabaseSync;
+	#listeners = new Set<(kind: keyof Kinds, record: Kinds[keyof Kinds]) => void>();
+
+	#redact: (text: string) => string;
+
+	/** `redact` sees every record as JSON before it is written. */
+	constructor(path: string, redact: (text: string) => string = (text) => text) {
+		this.#redact = redact;
+		if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
+		this.#db = new DatabaseSync(path);
+		this.#db.exec(`
+			PRAGMA journal_mode = WAL;
+			CREATE TABLE IF NOT EXISTS records (
+				kind TEXT NOT NULL, id TEXT NOT NULL, task_id TEXT, seq INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL,
+				UNIQUE (kind, id)
+			);
+			CREATE INDEX IF NOT EXISTS records_task ON records (kind, task_id);
+		`);
+	}
+
+	put<K extends keyof Kinds>(kind: K, record: Kinds[K] & { id?: string }, id = record.id): Kinds[K] {
+		if (id === undefined) throw new Error(`${kind} record without an id`);
+		const taskId = "taskId" in record ? String(record.taskId) : null;
+		this.#db
+			.prepare(
+				"INSERT INTO records (kind, id, task_id, data) VALUES (?, ?, ?, ?) ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data",
+			)
+			.run(kind, id, taskId, this.#redact(JSON.stringify(record)));
+		for (const listener of this.#listeners) listener(kind, record);
+		return record;
+	}
+
+	get<K extends keyof Kinds>(kind: K, id: string): Kinds[K] | undefined {
+		const row = this.#db.prepare("SELECT data FROM records WHERE kind = ? AND id = ?").get(kind, id) as Row | undefined;
+		return row && (JSON.parse(row.data) as Kinds[K]);
+	}
+
+	/** Changes fields of an existing record; undefined when there is none. */
+	patch<K extends keyof Kinds>(kind: K, id: string, change: Partial<Kinds[K]>): Kinds[K] | undefined {
+		const current = this.get(kind, id);
+		return current && this.put(kind, { ...current, ...change }, id);
+	}
+
+	/** In creation order. */
+	list<K extends keyof Kinds>(kind: K, taskId?: string): Kinds[K][] {
+		const rows = (
+			taskId === undefined
+				? this.#db.prepare("SELECT data FROM records WHERE kind = ? ORDER BY seq").all(kind)
+				: this.#db.prepare("SELECT data FROM records WHERE kind = ? AND task_id = ? ORDER BY seq").all(kind, taskId)
+		) as Row[];
+		return rows.map((row) => JSON.parse(row.data) as Kinds[K]);
+	}
+
+	onChange(listener: (kind: keyof Kinds, record: Kinds[keyof Kinds]) => void): () => void {
+		this.#listeners.add(listener);
+		return () => this.#listeners.delete(listener);
+	}
+
+	close(): void {
+		this.#db.close();
+	}
+}

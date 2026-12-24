@@ -1,0 +1,6 @@
+description: No API key, access token, private key or hard-coded password is written into a file.
+# After each part, and once more on the merged result.
+stages: [code, build]
+mode: blocking
+origin: human
+timeoutSeconds: 60

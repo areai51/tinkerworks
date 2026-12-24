@@ -1,0 +1,8 @@
+description: One cloud Linux machine per task on InstaBox. Needs INSTABOX_API_KEY.
+platform:
+  os: linux
+  linux:
+    # InstaBox boots its own templates, not Docker images: instabox:<template id>.
+    dockerImage: instabox:universal
+x-tinkerworks:
+  provider: instabox

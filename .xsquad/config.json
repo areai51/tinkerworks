@@ -1,0 +1,10 @@
+{
+  "runner": "native",
+  "orchestrator": "inherit",
+  "subagent": "sonnet",
+  "subagent_pool": [],
+  "reviewer": "opus",
+  "provider": "",
+  "classifier": "classifier.dev",
+  "setup_probe": ["2026-12-24", "claude 2.1.358"]
+}

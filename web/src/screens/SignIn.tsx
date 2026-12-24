@@ -1,0 +1,49 @@
+import { useState } from "react";
+import { ApiError, api } from "../api.ts";
+import { ErrorNote, useAction } from "../ui.tsx";
+
+export function SignIn({ onSignedIn, expired }: { onSignedIn: () => void; expired: boolean }) {
+	const [token, setToken] = useState("");
+	const { busy, error, run } = useAction();
+	return (
+		<main className="signin">
+			<form
+				className="card"
+				onSubmit={(event) => {
+					event.preventDefault();
+					void run("signin", async () => {
+						try {
+							await api("/api/session", "POST", { token: token.trim() });
+						} catch (failure) {
+							if (failure instanceof ApiError && (failure.status === 401 || failure.status === 403))
+								throw new Error("That token was not accepted.");
+							throw failure;
+						}
+						// A server may answer 200 with authenticated: false, so ask.
+						const session = await api<{ authenticated: boolean }>("/api/session");
+						if (!session.authenticated) throw new Error("That token was not accepted.");
+						onSignedIn();
+					});
+				}}
+			>
+				<p className="eyebrow">TinkerWorks</p>
+				<h1>Sign in</h1>
+				{expired && <p>Your session ended. Sign in to carry on where you were.</p>}
+				<label htmlFor="token">Access token</label>
+				<input
+					id="token"
+					type="password"
+					autoComplete="current-password"
+					autoFocus
+					required
+					value={token}
+					onChange={(event) => setToken(event.target.value)}
+				/>
+				<button className="button primary" type="submit" disabled={busy !== undefined || !token.trim()}>
+					{busy ? "Signing in…" : "Sign in →"}
+				</button>
+				{error !== undefined && <ErrorNote error={error} />}
+			</form>
+		</main>
+	);
+}

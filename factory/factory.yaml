@@ -1,0 +1,93 @@
+schemaVersion: "0.2.0"
+name: software-project
+description: Plans, builds and reviews changes to one software project, with a person at the gates that matter.
+
+repositories: []
+
+workerDefaults:
+  model: anthropic/claude-sonnet-5-6
+  runner: local
+
+scorerDefaults:
+  model: anthropic/claude-haiku-5-5
+
+x-tinkerworks:
+  maxActiveTasks: 2
+  maxFixAttempts: 3
+  maxStageVisits: 30
+
+blueprint:
+  worker: foreman
+  start:
+    to: plan
+  stages:
+    plan:
+      displayName: Plan
+      worker: planner
+      inputs: The task, plus any notes from a person who asked for a different plan.
+      outputs: A short plan, the files to touch, how to verify it, and whether it is risky and why.
+      prompt:
+        file: stages/plan.md
+      gates:
+        approve-plan:
+          when: The plan is risky - it changes a database schema, a public API, authentication, payments, deployment, or deletes data.
+          prompt: This plan is risky. Should it be built as written?
+          # Quoted words become buttons.
+          outputs: "'approve' to build it, or what to change in the plan"
+      to:
+        - stage: build
+          when: The plan was approved, or it was not risky enough to need approval.
+        - stage: plan
+          when: The person asked for changes to the plan.
+
+    build:
+      displayName: Build
+      # The planner cuts the work into parts that do not touch the same files, and a builder does each part at the same
+      # time in its own copy of the workspace. The results are merged; the planner sorts out any clash.
+      worker: planner
+      x-tinkerworks:
+        parallel: split
+        maxParts: 3
+      inputs: The task, the plan, and any review findings to fix.
+      start:
+        to: code
+      stages:
+        code:
+          displayName: Code
+          worker: builder
+          inputs: The task, the plan, your part of it, and any review findings to fix.
+          outputs: What changed, the commands run to verify it, and their results.
+          prompt:
+            file: stages/build.md
+          to: end
+      to: review
+
+    review:
+      displayName: Review
+      worker: reviewer
+      inputs: The task, the plan, and the builder's report.
+      outputs: A verdict of "approved" or "changes needed", with each finding and where it is.
+      prompt:
+        file: stages/review.md
+      to:
+        - stage: build
+          when: The verdict is changes needed.
+        - stage: handoff
+          when: The verdict is approved.
+
+    handoff:
+      displayName: Handoff
+      worker: foreman
+      inputs: The task, the plan, the builder's report and the review verdict.
+      outputs: A summary a person can accept or reject in under a minute.
+      prompt:
+        file: stages/handoff.md
+      gates:
+        accept:
+          prompt: Is this work finished?
+          outputs: "'accept' to finish, or what still needs to change"
+      to:
+        - stage: build
+          when: The person asked for changes.
+        - stage: end
+          when: The person accepted the work.

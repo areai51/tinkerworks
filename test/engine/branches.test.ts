@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, test, type TestContext } from "node:test";
+import { forkWorkspace, markedFiles, mergeBranches } from "../../src/engine/branches.ts";
+import { prepareWorkspace, workspacePatch } from "../../src/engine/workspace.ts";
+import { localSandboxes } from "../../src/sandbox/local.ts";
+
+/** A repository with one commit, then uncommitted work and an installed package on top. */
+async function world(t: TestContext) {
+	const folder = await mkdtemp(join(tmpdir(), "tw-branches-"));
+	t.after(() => rm(folder, { recursive: true, force: true }));
+	const sandboxes = localSandboxes(folder);
+	const ref = await sandboxes.create("task", { name: "here", provider: "local", setupCommands: [] });
+	const envOf = async (cwd: string) => sandboxes.env({ ...ref, cwd }, {});
+	const env = await envOf(ref.cwd);
+	await prepareWorkspace(env, env, [], [], false);
+	const sh = (script: string, cwd = ref.cwd) => execFileSync("sh", ["-ec", script], { cwd, encoding: "utf8" });
+	sh(`git config user.name t; git config user.email t@localhost
+		printf '1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n' > lines.txt; echo old > gone.txt; echo 'node_modules/\n.env' > .gitignore; printf 'a\\000b' > bin.dat
+		git add .; git commit -qm base
+		echo early > early.txt; mkdir -p node_modules/x; echo x > node_modules/x/i.js; echo local > .env`);
+	const bases = { "": sh("git rev-parse HEAD").trim() };
+	const fork = (count: number) => forkWorkspace(env, ref.cwd, bases, `${ref.cwd}.branches/1`, count);
+	const read = (path: string) => readFile(join(ref.cwd, path), "utf8");
+	return { cwd: ref.cwd, env, envOf, sh, bases, fork, read };
+}
+
+describe("branches", { concurrency: true }, () => {
+	test("every copy has the uncommitted work, installed packages and ignored files", async (t) => {
+		const { fork } = await world(t);
+		const { copies } = await fork(2);
+		for (const copy of copies) for (const path of ["early.txt", "node_modules/x/i.js", ".env", ".git/HEAD"]) assert.ok(existsSync(join(copy, path)), path);
+	});
+
+	test("merges edits of one file, commits, deletions, modes and new files, and leaves the repository's own history alone", async (t) => {
+		const { cwd, env, envOf, sh, bases, fork, read } = await world(t);
+		const made = await fork(2);
+		const [one, two] = made.copies as [string, string];
+		sh("sed 's/^1$/one/' lines.txt > n; mv n lines.txt; rm gone.txt; git add -A; git commit -qm work; echo new > 'odd é.txt'", one);
+		sh("sed 's/^9$/nine/' lines.txt > n; mv n lines.txt; echo '#!/bin/sh' > run.sh; chmod +x run.sh; echo later >> early.txt", two);
+		const head = sh("git rev-parse HEAD; git status --porcelain");
+		assert.deepEqual(await mergeBranches(env, cwd, made, envOf), []);
+		assert.equal(await read("lines.txt"), "one\n2\n3\n4\n5\n6\n7\n8\nnine\n");
+		assert.equal(await read("odd é.txt"), "new\n");
+		assert.equal(await read("early.txt"), "early\nlater\n");
+		assert.ok(!existsSync(join(cwd, "gone.txt")));
+		assert.ok((await stat(join(cwd, "run.sh"))).mode & 0o100);
+		assert.equal(await read(".env"), "local\n");
+		assert.ok(existsSync(join(cwd, "node_modules/x/i.js")));
+		assert.equal(sh("git rev-parse HEAD").trim(), head.split("\n")[0]);
+		const patch = await workspacePatch(env, bases);
+		assert.ok(patch.includes("+one") && patch.includes("+nine") && patch.includes("deleted file"));
+
+		// An interruption can make it run twice.
+		assert.deepEqual(await mergeBranches(env, cwd, made, envOf), []);
+		assert.equal(await read("early.txt"), "early\nlater\n");
+	});
+
+	test("reports every kind of clash and still brings in the rest", async (t) => {
+		const { cwd, env, envOf, sh, fork, read } = await world(t);
+		const made = await fork(3);
+		const [one, two, three] = made.copies as [string, string, string];
+		sh("sed 's/^5$/left/' lines.txt > n; mv n lines.txt; rm gone.txt; printf 'l\\000l' > bin.dat", one);
+		sh("sed 's/^5$/right/' lines.txt > n; mv n lines.txt; echo changed > gone.txt; printf 'r\\000r' > bin.dat; echo two > two.txt", two);
+		sh("echo three > three.txt", three);
+		const conflicts = await mergeBranches(env, cwd, made, envOf);
+		assert.deepEqual(conflicts.map(({ file, branch }) => [file, branch]).sort(), [["bin.dat", 2], ["gone.txt", 2], ["lines.txt", 2]]);
+		assert.match(await read("lines.txt"), /<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> part-2/);
+		assert.deepEqual([await read("two.txt"), await read("three.txt")], ["two\n", "three\n"]);
+		assert.deepEqual(await markedFiles(env, conflicts.map((conflict) => conflict.file)), ["lines.txt"]);
+		sh("rm lines.txt");
+		assert.deepEqual(await markedFiles(env, ["lines.txt"]), []);
+	});
+
+	test("a repository a branch creates comes over whole; two of the same are a clash", async (t) => {
+		const { cwd, env, envOf, sh, fork, read } = await world(t);
+		const made = await fork(3);
+		const app = (text: string) => `mkdir app; cd app; git init -q; git config user.name t; git config user.email t@localhost; echo ${text} > a.txt; git add .; git commit -qm a`;
+		sh(app("first"), made.copies[0]!);
+		sh(app("second"), made.copies[1]!);
+		sh("mkdir lib; cd lib; git init -q; echo lib > l.txt", made.copies[2]!);
+		assert.deepEqual(await mergeBranches(env, cwd, made, envOf), [{ file: "app", branch: 2 }]);
+		assert.deepEqual([await read("app/a.txt"), await read("lib/l.txt")], ["first\n", "lib\n"]);
+		assert.ok(existsSync(join(cwd, "app/.git/HEAD")));
+	});
+});

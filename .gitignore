@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.tinkerworks/
+.env
+validators/evidence/
+notes.md
+.xsquad/runs/
