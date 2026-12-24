@@ -1,36 +1,19 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, test, type TestContext } from "node:test";
 import type { Factory, StageSpec } from "../../src/contracts.ts";
-import { type Engine, openEngine } from "../../src/engine/engine.ts";
-import { buildModels } from "../../src/engine/models.ts";
-import { localSandboxes } from "../../src/sandbox/local.ts";
-import { Store } from "../../src/store.ts";
-import { type FakeReply, type FakeRequest, startFakeModel } from "../support/fake-model.ts";
+import { startEngine, testFactory } from "../support/engine.ts";
+import type { FakeReply, FakeRequest } from "../support/fake-model.ts";
 
 const leaf = (name: string, to: StageSpec["to"], more: Partial<StageSpec> = {}): StageSpec => ({ name, worker: "builder", prompt: `Do ${name}`, gates: [], to, ...more });
 const end = [{ stage: "end" }];
 const split = (maxParts = 4): StageSpec => ({ name: "build", worker: "lead", gates: [], to: [{ stage: "ship" }], start: [{ stage: "code" }], parallel: { mode: "split", maxParts } });
 
 /** build (parallel) -> ship */
-const factoryOf = (url: string, stages: StageSpec[], more: Partial<Factory> = {}): Factory => {
-	const worker = (name: string, role: string) => ({ name, role, model: "fake/model", runner: "here", secrets: [], prompt: `You are ${name}.`, skills: {} });
-	return {
-		root: "/nowhere", revision: "r1", name: "Test", repositories: [],
-		blueprint: { worker: "foreman", start: [{ stage: "build" }], stages: Object.fromEntries([leaf("ship", end, { worker: "foreman" }), ...stages].map((stage) => [stage.name, stage])) },
-		workers: { foreman: worker("foreman", "foreman"), lead: worker("lead", "spec"), builder: worker("builder", "implement") },
-		runners: { here: { name: "here", provider: "local", setupCommands: [] } },
-		scorers: {}, automations: {}, validators: {},
-		settings: {
-			providers: [{ id: "fake", baseUrl: url, api: "openai-completions", models: [{ id: "model", contextWindow: 100_000, maxTokens: 4_000 }] }],
-			maxActiveTasks: 2, maxFixAttempts: 2, maxStageVisits: 9, improveModel: "fake/model",
-		},
-		...more,
-	};
-};
+const factoryOf = (url: string, stages: StageSpec[], more: Partial<Factory> = {}): Factory =>
+	testFactory(url, { start: "build", stages: [leaf("ship", end, { worker: "foreman" }), ...stages], workers: { foreman: "foreman", lead: "spec", builder: "implement" }, maxStageVisits: 9 }, more);
 
 const parts = (...titles: string[]) => JSON.stringify({ parts: titles.map((title) => ({ title, prompt: `Write ${title}` })) });
 const isSplit = (last: string) => last.includes("Divide the work of this stage");
@@ -38,40 +21,9 @@ const partIn = (last: string) => /Do only this part: (\w+)/.exec(last)?.[1];
 const write = (path: string, content: string): FakeReply => ({ tool: "write", args: { path, content } });
 
 async function setup(t: TestContext, reply: (request: FakeRequest) => FakeReply | Promise<FakeReply>, stages: StageSpec[], more: Partial<Factory> = {}) {
-	const model = await startFakeModel(reply);
-	const dataDir = await mkdtemp(join(tmpdir(), "tw-parallel-"));
-	const factory = factoryOf(model.url, stages, more);
-	const world = { engine: undefined as unknown as Engine, store: undefined as unknown as Store };
-	const local = localSandboxes(dataDir);
-	const open = async () => {
-		world.store = new Store(join(dataDir, "factory.sqlite"));
-		world.engine = await openEngine({
-			dataDir, store: world.store, sandboxes: { local, instabox: local, boat: local, cloudflare: local },
-			factory: () => factory, lastGood: () => factory, redact: (text) => text,
-			models: () => buildModels(factory.settings.providers), secret: () => undefined,
-		});
-	};
-	const close = async () => {
-		await world.engine.close();
-		world.store.close();
-	};
-	await open();
-	t.after(async () => {
-		await close();
-		await model.close();
-		await rm(dataDir, { recursive: true, force: true });
-	});
-	const until = async <T>(what: string, probe: () => T | undefined | false): Promise<T> => {
-		for (const start = Date.now(); Date.now() - start < 20_000; ) {
-			const value = probe();
-			if (value) return value;
-			await new Promise((resolve) => setTimeout(resolve, 15));
-		}
-		assert.fail(`Timed out waiting for ${what}: ${JSON.stringify({ tasks: world.store.list("task"), runs: world.store.list("stageRun"), gates: world.store.list("gate") }, null, 1)}`);
-	};
-	const ended = (id: string) => until("the end", () => { const task = world.store.get("task", id)!; return task.finishedAt !== undefined && task; });
-	const workspace = (id: string, path = "") => join(dataDir, "workspaces", id, path);
-	return { world, model, dataDir, until, ended, open, close, workspace };
+	const started = await startEngine(t, reply, (url) => factoryOf(url, stages, more), { dirPrefix: "tw-parallel-", timeoutMs: 20_000 });
+	const workspace = (id: string, path = "") => join(started.dataDir, "workspaces", id, path);
+	return { ...started, workspace };
 }
 
 /** Lets nobody through before `count` have arrived: only work that overlaps gets past it. */

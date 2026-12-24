@@ -13,18 +13,16 @@ import {
 	type ExecutionEnv,
 	ExecutionError,
 	FileError,
-	type FileErrorCode,
 	type FileInfo,
-	type FileKind,
 	type FileWatcher,
-	LineScanner,
 	ok,
 	type Result,
 	type ShellExecOptions,
 	type ShellExecResult,
-	StreamDecoder,
 	type TextLineReader,
 } from "@earendil-works/pi-durable/env";
+import { aborted, attempt, binaryReader, dirReader, textLineReader } from "./remote-readers.ts";
+import { batches, mustBeDirectory, mustExist, parseStats, quote, scriptError, statScript } from "./shell-scripts.ts";
 
 export interface RemoteExecRequest {
 	/** A script for bash. */
@@ -61,83 +59,30 @@ export interface RemoteShellEnvOptions {
 const MAX_OPEN_BYTES = 64 * 1024 * 1024;
 /** Above this, the complete output is not kept for a spill file. */
 const MAX_SPILL_BYTES = 32 * 1024 * 1024;
-/** Bytes of quoted paths put into one command; InstaBox takes at most 64 KiB. */
-const BATCH_BYTES = 30_000;
 const FILE_OP_SECONDS = 60;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const KINDS: Record<string, FileKind> = { f: "file", d: "directory", l: "symlink" };
 
-export function quote(word: string): string {
-	return `'${word.replaceAll("'", `'\\''`)}'`;
-}
-
-function codeOfStderr(stderr: string): FileErrorCode {
-	if (/No such file or directory$/m.test(stderr)) return "not_found";
-	if (/(Permission denied|Operation not permitted)$/m.test(stderr)) return "permission_denied";
-	if (/Not a directory$/m.test(stderr)) return "not_directory";
-	if (/[Ii]s a directory$/m.test(stderr)) return "is_directory";
-	if (/Invalid argument$/m.test(stderr)) return "invalid";
-	return "unknown";
-}
-
-/** Exit statuses the scripts below use to name a failure themselves. */
-const EXIT_CODES: Record<number, FileErrorCode> = { 90: "not_directory", 91: "is_directory", 92: "invalid" };
-
-/** Fails with the message `ls` gives for a path that cannot be reached. */
-const mustExist = (p: string) => `[ -e ${p} ] || [ -L ${p} ] || { ls -d ${p} >/dev/null; exit 1; }`;
-const mustBeDirectory = (p: string) => `${mustExist(p)}\n[ -d ${p} ] || exit 90`;
-
-/** Prints `<kind> <size> <mtime in seconds>` per path, in order; kind `-` means gone. */
-function statScript(paths: string[], follow: boolean): string {
-	const link = follow ? "" : `if [ -L "$f" ]; then k=l; el`;
-	const flag = follow ? "-L " : "";
-	return `for f in ${paths.map(quote).join(" ")}; do
-${link}if [ -d "$f" ]; then k=d; elif [ -f "$f" ]; then k=f; elif [ -e "$f" ]; then k=o; else k=-; fi
-if s=$(stat ${flag}-c '%s %.9Y' "$f" 2>/dev/null || stat ${flag}-f '%z %Fm' "$f" 2>/dev/null); then echo "$k $s"; else echo -; fi
-done`;
-}
-
-/** The entries of `statScript`'s output that still exist and are files, directories or links. */
-function parseStats(paths: string[], stdout: string): FileInfo[] {
-	const lines = stdout.split("\n");
-	return paths.flatMap((path, index) => {
-		const [letter = "-", size, mtime] = (lines[index] ?? "-").split(" ");
-		const kind = KINDS[letter];
-		if (!kind) return [];
-		return [{ name: posix.basename(path), path, kind, size: Number(size), mtimeMs: Number(mtime) * 1000 }];
-	});
-}
-
-function batches(paths: string[]): string[][] {
-	const all: string[][] = [];
-	let batch: string[] = [];
-	let length = 0;
-	for (const path of paths) {
-		const size = Buffer.byteLength(quote(path)) + 1;
-		if (batch.length > 0 && length + size > BATCH_BYTES) {
-			all.push(batch);
-			batch = [];
-			length = 0;
-		}
-		batch.push(path);
-		length += size;
-	}
-	if (batch.length > 0) all.push(batch);
-	return all;
-}
-
-function aborted(context: Context, path?: string): void {
-	if (context.abortSignal?.aborted) throw new FileError("aborted", "aborted", path);
-}
-
-async function attempt<T>(path: string | undefined, run: () => Promise<T>): Promise<Result<T, FileError>> {
-	try {
-		return ok(await run());
-	} catch (error) {
-		if (error instanceof FileError) return err(error);
-		const cause = error instanceof Error ? error : new Error(String(error));
-		return err(new FileError("unknown", cause.message, path, cause));
-	}
+/** Keeps a command's output and tells whether it grew large enough to be spilled to a file. */
+function outputSpill(spill: ShellExecOptions["spill"]) {
+	let kept: string[] | undefined = spill ? [] : undefined;
+	let bytes = 0;
+	let newlines = 0;
+	let spilling = false;
+	return {
+		push(text: string): void {
+			if (!spill || !kept) return;
+			kept.push(text);
+			bytes += Buffer.byteLength(text);
+			for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) newlines++;
+			const lines = newlines + (text.endsWith("\n") ? 0 : 1);
+			spilling ||= bytes > spill.afterBytes || lines > spill.afterLines;
+			if (bytes > MAX_SPILL_BYTES) kept = undefined;
+		},
+		/** The complete output, when it belongs in a file and was not too large to keep. */
+		complete(): string | undefined {
+			return spilling ? kept?.join("") : undefined;
+		},
+	};
 }
 
 export class RemoteShellEnv implements ExecutionEnv {
@@ -191,22 +136,11 @@ export class RemoteShellEnv implements ExecutionEnv {
 			: controller.signal;
 		this.#running.add(controller);
 
-		const spill = options?.spill;
-		let kept: string[] | undefined = spill ? [] : undefined;
-		let bytes = 0;
-		let newlines = 0;
-		let spilling = false;
+		const spill = outputSpill(options?.spill);
 		let callbackError: Error | undefined;
 		const onOutput = (text: string, stream: "stdout" | "stderr") => {
 			if (callbackError || text === "") return;
-			if (spill && kept) {
-				kept.push(text);
-				bytes += Buffer.byteLength(text);
-				for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) newlines++;
-				const lines = newlines + (text.endsWith("\n") ? 0 : 1);
-				spilling ||= bytes > spill.afterBytes || lines > spill.afterLines;
-				if (bytes > MAX_SPILL_BYTES) kept = undefined;
-			}
+			spill.push(text);
 			try {
 				options?.onOutput?.(text, context, { stream });
 			} catch (error) {
@@ -216,11 +150,12 @@ export class RemoteShellEnv implements ExecutionEnv {
 		};
 		/** The complete output as a file on the machine; undefined when not wanted or it could not be written. */
 		const spillFile = async (): Promise<string | undefined> => {
-			if (!spilling || !kept) return undefined;
+			const output = spill.complete();
+			if (output === undefined) return undefined;
 			const file = await this.#tempFile("pi-output-", ".log", undefined);
 			if (!file.ok) return undefined;
 			try {
-				await this.#transport.writeFile(file.value, new TextEncoder().encode(kept.join("")));
+				await this.#transport.writeFile(file.value, new TextEncoder().encode(output));
 				return file.value;
 			} catch {
 				return undefined;
@@ -319,8 +254,7 @@ export class RemoteShellEnv implements ExecutionEnv {
 		if (context) aborted(context, path);
 		if (result.timedOut) throw new FileError("unknown", "File operation timed out", path);
 		if (result.exitCode !== 0) {
-			const code = EXIT_CODES[result.exitCode] ?? codeOfStderr(stderr);
-			throw new FileError(code, stderr.trim() || code.replaceAll("_", " "), path);
+			throw scriptError(result.exitCode, stderr, path);
 		}
 		return stdout;
 	}
@@ -366,24 +300,7 @@ export class RemoteShellEnv implements ExecutionEnv {
 	openTextLineReader(path: string, context: Context): Promise<Result<TextLineReader, FileError>> {
 		return this.#file(path, context, async (absolute) => {
 			const bytes = await this.#read(absolute, context);
-			const decoder = new StreamDecoder();
-			let text = decoder.decode(bytes) + decoder.decode();
-			let closed = false;
-			return {
-				async readLine(context: Context) {
-					if (context.abortSignal?.aborted) return err(new FileError("aborted", "aborted", absolute));
-					if (closed) return err(new FileError("invalid", "Text line reader is closed", absolute));
-					if (text === "") return ok(undefined);
-					const at = text.indexOf("\n");
-					const line = { text: at === -1 ? text : text.slice(0, at), terminated: at !== -1 };
-					text = at === -1 ? "" : text.slice(at + 1);
-					return ok(line);
-				},
-				async close() {
-					closed = true;
-					text = "";
-				},
-			};
+			return textLineReader(bytes, absolute);
 		});
 	}
 
@@ -426,37 +343,7 @@ ${statScript([absolute], true)}`;
 				throw new FileError("not_supported", `File is larger than ${MAX_OPEN_BYTES} bytes`, absolute);
 			}
 			const bytes = await this.#read(absolute, context);
-			let closed = false;
-			const use = async <T>(context: Context, run: () => T): Promise<Result<T, FileError>> => {
-				if (context.abortSignal?.aborted) return err(new FileError("aborted", "aborted", absolute));
-				if (closed) return err(new FileError("invalid", "Binary reader is closed", absolute));
-				return attempt(absolute, async () => run());
-			};
-			const invalid = (message: string) => new FileError("invalid", message, absolute);
-			return {
-				info: (context: Context) => use(context, () => ({ ...info, size: bytes.length })),
-				read: (offset: number, length: number, context: Context) =>
-					use(context, () => {
-						if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 0) {
-							throw invalid("Offset and length must be non-negative safe integers");
-						}
-						return bytes.slice(offset, offset + length);
-					}),
-				scanLines: (range: { startLine: number; endLine?: number }, context: Context) =>
-					use(context, () => {
-						let scanner: LineScanner;
-						try {
-							scanner = new LineScanner(range.startLine, range.endLine);
-						} catch {
-							throw invalid("Invalid line range");
-						}
-						scanner.push(bytes);
-						return scanner.finish();
-					}),
-				async close() {
-					closed = true;
-				},
-			};
+			return binaryReader(bytes, info, absolute);
 		});
 	}
 
@@ -560,26 +447,7 @@ if mv --version >/dev/null 2>&1; then mv -fT ${s} ${d}; else mv -fh ${s} ${d}; f
 	openDirReader(path: string, context: Context): Promise<Result<DirReader, FileError>> {
 		return this.#file(path, context, async (absolute) => {
 			const paths = await this.#names(absolute, context);
-			let next = 0;
-			let closed = false;
-			return {
-				next: async (maxEntries: number, context: Context) => {
-					if (context.abortSignal?.aborted) return err(new FileError("aborted", "aborted", absolute));
-					if (closed) return err(new FileError("invalid", "Directory reader is closed", absolute));
-					if (!Number.isSafeInteger(maxEntries) || maxEntries <= 0) {
-						return err(new FileError("invalid", "maxEntries must be a positive integer", absolute));
-					}
-					return attempt(absolute, async () => {
-						const page = paths.slice(next, next + maxEntries);
-						next += page.length;
-						const entries = await this.#stat(page, false, context);
-						return { entries, done: next >= paths.length };
-					});
-				},
-				close: async () => {
-					closed = true;
-				},
-			};
+			return dirReader(paths, (page, context) => this.#stat(page, false, context), absolute);
 		});
 	}
 
