@@ -8,7 +8,7 @@ import { modelRef } from "../models.ts";
 import { workerInstructions } from "../prompts.ts";
 import { replyOf } from "../replies.ts";
 import type { ScoreTask } from "../score.ts";
-import { workspacePatch } from "../workspace.ts";
+import { repositoryGuidance, workspacePatch } from "../workspace.ts";
 import { own, refresh } from "./records.ts";
 import { base, GateAnswer, type Input, lineOf, type Runtime, SeatDoc, type State, visitId, within } from "./state.ts";
 
@@ -57,6 +57,14 @@ export const ask = async (turn: Turn, state: State, worker: string, content: str
 	const conversationId = await seat(turn, worker, state.sandbox);
 	const conversation = await runtime.conversation(conversationId, context);
 	if (!conversation) throw new Error(`Conversation ${conversationId} is gone`);
+	if ((next.phase === "worked" || next.phase === "split") && state.bases && state.sandbox) {
+		let guidance = await runtime.memo<string>("repository-guidance", context);
+		if (guidance === undefined) {
+			const env = await turn.host.sandboxEnv(state.sandbox, []);
+			guidance = await runtime.memo<string>("repository-guidance", await repositoryGuidance(env, state.bases), context);
+		}
+		content += guidance;
+	}
 	const key = `answer-${state.seq}`;
 	await conversation.submit(
 		{ type: "input", content, requestId: `${runtime.taskId}:${key}`, notify: { taskId: runtime.taskId, key } },
@@ -132,7 +140,11 @@ export const openGate = async (
 	// The answer has to reach this branch, not the task that divided.
 	if (input.branch) store.put("run", { id: lineOf(input), taskId: input.taskId, conversationId: runtime.conversationId as number, harnessTaskId: runtime.taskId as number });
 	if (!store.get("gate", id)) {
-		store.put("gate", { ...gate, id, taskId: input.taskId, stageRunId: visit, stage: state.stage, status: "open", openedAt: Date.now() });
+		const hasPatch = await savePatch(turn.host, state, id).catch((error: unknown) => {
+			runtime.report(error);
+			return false;
+		});
+		store.put("gate", { ...gate, ...(hasPatch && { hasPatch }), id, taskId: input.taskId, stageRunId: visit, stage: state.stage, status: "open", openedAt: Date.now() });
 	}
 	store.patch("stageRun", visit, { status: "waiting" });
 	refresh(store, input.taskId);
@@ -143,5 +155,7 @@ export const openGate = async (
 export const savePatch = async (host: Host, state: State, line: string) => {
 	if (!state.sandbox || !state.bases) return;
 	const env = await host.sandboxEnv(state.sandbox, []);
-	await host.savePatch(line, await workspacePatch(env, state.bases));
+	const patch = await workspacePatch(env, state.bases);
+	await host.savePatch(line, patch);
+	return patch.length > 0;
 };

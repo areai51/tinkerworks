@@ -1,5 +1,5 @@
 /* eslint-disable */
-import type { CheckResult, Factory, Finding, Gate, ImproveView, Proposal, Score, SettingsView, StageRun, StageSpec, Task, TaskStatus, TranscriptItem } from "../../src/contracts.ts";
+import type { Activity, CheckResult, Factory, Finding, Gate, ImproveView, Invite, Person, Proposal, Score, SettingsView, StageRun, StageSpec, Task, TaskStatus, TranscriptItem } from "../../src/contracts.ts";
 
 const now = Date.now();
 const min = 60_000;
@@ -126,6 +126,18 @@ export function seed() {
 			{ slug: "tests-pass", mode: "blocking", runs: 30, fails: 6, falseAlarms: 0 },
 		],
 	};
+	const people: Person[] = [
+		{ id: "p-sam", name: "Sam", role: "viewer", createdAt: now - 400 * min, lastSeenAt: now - 30 * min },
+		{ id: "p-rae", name: "Rae", role: "reviewer", taskId: "t-101", createdAt: now - 200 * min, lastSeenAt: now - 70 * min },
+	];
+	const invites: Invite[] = [
+		{ id: "i-open", role: "viewer", createdAt: now - 120 * min, expiresAt: now + 5 * 24 * 60 * min },
+	];
+	const activity: Activity[] = [
+		{ id: "a-1", at: now - 20 * min, by: { id: "owner", name: "Owner" }, action: "answered a gate", subject: "Add rate limiting to the public API", taskId: "t-101" },
+		{ id: "a-2", at: now - 70 * min, by: { id: "p-rae", name: "Rae" }, action: "joined" },
+		{ id: "a-3", at: now - 130 * min, by: { id: "owner", name: "Owner" }, action: "created an invitation", subject: "viewer" },
+	];
 	const settings: SettingsView = {
 		factoryRoot: "/Users/you/factories/payments/" + LONG,
 		modelProviders: [
@@ -138,5 +150,5 @@ export function seed() {
 		],
 		secrets: [{ name: "GITHUB_TOKEN", present: true }, { name: "A_VERY_LONG_SECRET_NAME_THAT_KEEPS_GOING_AND_GOING_FOR_STAGING", present: false }],
 	};
-	return { tasks, gates, stageRuns, checks, scores, transcript, factory, files, improve, settings, paused: false, healthy: true };
+	return { tasks, gates, stageRuns, checks, scores, transcript, factory, files, improve, settings, people, invites, activity, paused: false, healthy: true };
 }

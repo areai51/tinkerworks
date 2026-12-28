@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { Proposal, ValidatorStats } from "../../../../src/contracts.ts";
 import { useAction } from "../../action.ts";
 import { ago, plural } from "../../format.ts";
+import { can } from "../../me.ts";
 import { ActionButton, Code, Disclosure, ErrorNote, Facts, LongText, Status } from "../../ui.tsx";
 
 export function ProposalCard({ proposal: p, stats }: { proposal: Proposal; stats: ValidatorStats | undefined }) {
@@ -71,7 +72,7 @@ export function ProposalCard({ proposal: p, stats }: { proposal: Proposal; stats
 			{p.status === "shadow" && (
 				<p className="hint">Promoting means a failure sends the work back instead of only being recorded.</p>
 			)}
-			{p.status !== "rejected" && (
+			{p.status !== "rejected" && can("collaborator") && (
 				<div className="actions">
 					{p.status === "shadow" && (
 						<ActionButton action={action} name="promote" busy="Promoting…" className="button primary" onClick={() => act("promote")}>

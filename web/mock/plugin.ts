@@ -4,15 +4,19 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
-import type { Proposal, Task } from "../../src/contracts.ts";
+import type { Invite, Me, Person, Proposal, Task } from "../../src/contracts.ts";
 import { seed } from "./data.ts";
 
 export function mockApi(): Plugin {
 	let db = seed();
+	const secrets = new Map<string, string>();
 	const clients = new Set<ServerResponse>();
 	const change = (topic: string, id?: string) => {
 		for (const c of clients) c.write(`event: change\ndata: ${JSON.stringify({ topic, id })}\n\n`);
 	};
+	const owner: Me = { id: "owner", name: "Owner", role: "owner" };
+	const openInvite = (invite: Invite) => invite.acceptedAt === undefined && invite.revokedAt === undefined && invite.expiresAt > Date.now();
+	const asMe = (person: Person): Me => ({ id: person.id, name: person.name, role: person.role, ...(person.taskId && { taskId: person.taskId }) });
 	const hash = (s: string) => {
 		let h = 0;
 		for (const c of s) h = (h * 31 + c.charCodeAt(0)) | 0;
@@ -49,26 +53,64 @@ export function mockApi(): Plugin {
 		};
 		const missing = () => send(404, { error: "Not found." });
 		// Each browser context has its own session cookie.
-		const signedIn = /tw_mock=1/.test(req.headers.cookie ?? "");
+		const cookie = (name: string) => {
+			const part = (req.headers.cookie ?? "").split(";").map((c) => c.trim()).find((c) => c.startsWith(name + "="));
+			return part === undefined ? undefined : decodeURIComponent(part.slice(name.length + 1));
+		};
+		const personId = cookie("tw_mock_person");
+		const person = personId ? db.people.find((p) => p.id === personId && p.removedAt === undefined) : undefined;
+		const me = cookie("tw_mock") === "1" ? (personId ? (person && asMe(person)) : owner) : undefined;
+		const signedIn = me !== undefined;
 
 		if (path === "/__mock") {
 			if (body.set === "unhealthy") db.healthy = false;
 			if (body.set === "healthy") db.healthy = true;
-			if (body.set === "reset") db = seed();
+			if (body.set === "reset") {
+				db = seed();
+				secrets.clear();
+			}
 			if (body.set === "empty") {
 				db.tasks = []; db.gates = []; db.stageRuns = []; db.improve = { stages: [], validators: [], findings: [], proposals: [], finishedTasks: 0 };
 			}
 			if (body.answer) Object.assign(db.gates.find((g) => g.id === body.answer)!, { status: "answered", answer: "from elsewhere", answeredAt: Date.now() });
 			if (body.touch) db.files[body.touch] += "# changed elsewhere\n";
-			if (body.set === "expire") res.setHeader("set-cookie", "tw_mock=; Path=/; Max-Age=0");
-			else for (const t of ["task", "factory", "improve"]) change(t);
+			if (body.set === "expire") res.setHeader("set-cookie", ["tw_mock=; Path=/; Max-Age=0", "tw_mock_person=; Path=/; Max-Age=0"]);
+			else for (const t of ["task", "factory", "improve", "people"]) change(t);
 			return send(200, { ok: true });
 		}
 		if (path === "/api/session") {
-			if (method === "GET") return send(200, { authenticated: signedIn });
+			if (method === "GET") return send(200, { authenticated: signedIn, ...(me && { me }) });
+			if (method === "DELETE") {
+				res.setHeader("set-cookie", ["tw_mock=; Path=/; Max-Age=0", "tw_mock_person=; Path=/; Max-Age=0"]);
+				return send(200, { ok: true });
+			}
 			if (body.token !== "mock") return send(401, { error: "Wrong token." });
-			res.setHeader("set-cookie", "tw_mock=1; Path=/; HttpOnly");
+			res.setHeader("set-cookie", ["tw_mock=1; Path=/; HttpOnly", "tw_mock_person=; Path=/; Max-Age=0"]);
 			return send(200, { authenticated: true });
+		}
+		if (path === "/api/join") {
+			if (method !== "POST") return missing();
+			const inviteId = typeof body.secret === "string" ? secrets.get(body.secret) : undefined;
+			const invite = inviteId ? db.invites.find((item) => item.id === inviteId) : undefined;
+			if (!invite || !openInvite(invite)) return send(401, { error: "This invitation no longer works. Ask for a new link." });
+			const now = Date.now();
+			let joined: Person | undefined;
+			if (invite.personId) {
+				joined = db.people.find((p) => p.id === invite.personId && p.removedAt === undefined);
+				if (!joined) return send(404, { error: "There is no such person" });
+			} else {
+				const name = typeof body.name === "string" ? body.name.trim() : "";
+				if (!name || [...name].length > 60) return send(400, { error: "Give a name of 1 to 60 characters without control characters" });
+				if (name.normalize("NFKC").toLowerCase() === "owner") return send(400, { error: "Choose a name other than Owner" });
+				joined = { id: `p-${now}`, name, role: invite.role, createdAt: now, lastSeenAt: now, ...(invite.taskId && { taskId: invite.taskId }) };
+				db.people.push(joined);
+			}
+			const acceptedBy = { id: joined.id, name: joined.name };
+			Object.assign(invite, { acceptedAt: now, acceptedBy });
+			secrets.delete(body.secret);
+			db.activity.unshift({ id: `a-${now}`, at: now, by: acceptedBy, action: invite.personId ? "signed in on another device" : "joined" });
+			res.setHeader("set-cookie", ["tw_mock=1; Path=/; HttpOnly", `tw_mock_person=${encodeURIComponent(joined.id)}; Path=/; HttpOnly`]);
+			return send(200, { authenticated: true, me: asMe(joined) });
 		}
 		if (!signedIn) return send(401, { error: "Sign in first." });
 		if (path === "/api/events") {
@@ -81,6 +123,29 @@ export function mockApi(): Plugin {
 		const [, , kind, id, verb] = path.split("/").map(decodeURIComponent);
 		if (path === "/api/overview") return send(200, overview());
 		if (path === "/api/settings") return send(200, db.settings);
+		if (path === "/api/people") return send(200, {
+			people: db.people.filter((p) => p.removedAt === undefined),
+			invites: db.invites.filter(openInvite),
+			activity: db.activity.slice(0, 100),
+		});
+		if (path === "/api/invites" && method === "POST") {
+			const target = body.personId ? db.people.find((p) => p.id === body.personId && p.removedAt === undefined) : undefined;
+			if (body.personId !== undefined && !target) return send(404, { error: "There is no such person" });
+			const taskId = body.taskId ?? target?.taskId;
+			const role = body.role ?? target?.role;
+			if (role !== "viewer" && role !== "reviewer" && role !== "collaborator") return send(400, { error: "Choose viewer, reviewer or collaborator" });
+			if (taskId !== undefined && role === "collaborator") return send(400, { error: "Collaborators need access to the whole factory. Make a new invitation without a task." });
+			if (taskId !== undefined && !db.tasks.some((t) => t.id === taskId)) return send(404, { error: "There is no such task" });
+			if (target && (role !== target.role || taskId !== target.taskId)) return send(400, { error: "Use the person's current role and task for a new device" });
+			const createdAt = Date.now();
+			const invite: Invite = { id: `i-${createdAt}-${db.invites.length}`, role, createdAt, expiresAt: createdAt + 7 * 86_400_000, ...(taskId !== undefined && { taskId }), ...(target && { personId: target.id }) };
+			db.invites.push(invite);
+			const secret = `mock-secret-${createdAt}-${db.invites.length}`;
+			secrets.set(secret, invite.id);
+			db.activity.unshift({ id: `a-${createdAt}`, at: createdAt, by: { id: me!.id, name: me!.name }, action: "created an invitation", subject: role, ...(taskId !== undefined && { taskId }) });
+			change("people");
+			return send(201, { invite, secret });
+		}
 		if (path === "/api/line") {
 			db.paused = body.paused;
 			change("task");
@@ -116,6 +181,35 @@ export function mockApi(): Plugin {
 				gates: db.gates.filter((g) => g.taskId === id),
 				stages: ["plan", "implement", "test", "review"].map((name) => ({ name, displayName: db.factory.blueprint.stages[name].displayName })),
 			});
+		}
+		if (kind === "invites" && method === "DELETE") {
+			const invite = db.invites.find((item) => item.id === id);
+			if (!invite || !openInvite(invite)) return send(404, { error: "There is no such open invitation" });
+			invite.revokedAt = Date.now();
+			for (const [secret, inviteId] of secrets) if (inviteId === invite.id) secrets.delete(secret);
+			db.activity.unshift({ id: `a-${Date.now()}`, at: Date.now(), by: { id: me!.id, name: me!.name }, action: "revoked an invitation" });
+			change("people");
+			return send(200, { ok: true });
+		}
+		if (kind === "people" && method === "PATCH") {
+			const target = db.people.find((p) => p.id === id && p.removedAt === undefined);
+			if (!target) return send(404, { error: "There is no such person" });
+			const role = body.role;
+			if (role !== "viewer" && role !== "reviewer" && role !== "collaborator") return send(400, { error: "Choose viewer, reviewer or collaborator" });
+			if (target.taskId !== undefined && role === "collaborator") return send(400, { error: "Collaborators need access to the whole factory. Make a new invitation without a task." });
+			target.role = role;
+			db.activity.unshift({ id: `a-${Date.now()}`, at: Date.now(), by: { id: me!.id, name: me!.name }, action: `changed a role to ${target.role}`, subject: target.name });
+			change("people");
+			return send(200, target);
+		}
+		if (kind === "people" && method === "DELETE") {
+			const target = db.people.find((p) => p.id === id && p.removedAt === undefined);
+			if (!target) return send(404, { error: "There is no such person" });
+			target.removedAt = Date.now();
+			for (const invite of db.invites) if (invite.personId === target.id && openInvite(invite)) invite.revokedAt = Date.now();
+			db.activity.unshift({ id: `a-${Date.now()}`, at: Date.now(), by: { id: me!.id, name: me!.name }, action: "removed", subject: target.name });
+			change("people");
+			return send(200, { ok: true });
 		}
 		if (kind === "stage-runs") return send(200, db.transcript);
 		if (kind === "gates") {

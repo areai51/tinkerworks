@@ -3,6 +3,7 @@ import { useAction } from "../action.ts";
 import { api } from "../api.ts";
 import { duration, money, percent, plural } from "../format.ts";
 import { refreshAll, useResource } from "../live.ts";
+import { can } from "../me.ts";
 import { useScrollRestore } from "../router.ts";
 import { ActionButton, Disclosure, Empty, ErrorNote, Loaded, Status } from "../ui.tsx";
 import { FindingCard } from "./improve/FindingCard.tsx";
@@ -19,20 +20,22 @@ export function Improve() {
 		<>
 			<div className="page-head">
 				<h1>Improve</h1>
-				<ActionButton
-					action={analyze}
-					name="analyze"
-					busy="Analyzing…"
-					className="button primary"
-					onClick={() =>
-						void analyze.run("analyze", async () => {
-							resource.set(await api<ImproveView>("/api/improve/analyze", "POST"));
-							refreshAll();
-						})
-					}
-				>
-					Analyze now →
-				</ActionButton>
+				{can("collaborator") && (
+					<ActionButton
+						action={analyze}
+						name="analyze"
+						busy="Analyzing…"
+						className="button primary"
+						onClick={() =>
+							void analyze.run("analyze", async () => {
+								resource.set(await api<ImproveView>("/api/improve/analyze", "POST"));
+								refreshAll();
+							})
+						}
+					>
+						Analyze now →
+					</ActionButton>
+				)}
 			</div>
 			<ErrorNote error={analyze.error} />
 			<Loaded resource={resource}>{(data) => <Body data={data} />}</Loaded>

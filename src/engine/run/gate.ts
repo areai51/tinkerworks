@@ -1,10 +1,11 @@
+import { reviewComments } from "../prompts.ts";
 import type { StageRun } from "../../contracts.ts";
 import { scopeWorker, stageOf } from "../blueprint.ts";
 import { rulesOf } from "../host.ts";
 import { gateChoices, gatePrompt } from "../prompts.ts";
 import { parseJson } from "../../text.ts";
 import { scorersFor, startScoring } from "../score.ts";
-import { refresh } from "./records.ts";
+import { markCommentsSent, refresh } from "./records.ts";
 import { type At, base, GateAnswer, lineOf, type State, visitId } from "./state.ts";
 import { ask, fail, go, openGate, reply, savePatch, type Turn } from "./turn.ts";
 
@@ -63,10 +64,12 @@ export async function answered(turn: Turn, state: At<"answered">) {
 	const { host: { store }, runtime, context, input, task } = turn;
 	const id = visitId(input, state.visit);
 	const signal = await runtime.readSignal(GateAnswer, state.gateId, context);
-	const text = signal?.kind === "value" ? signal.value.text : "";
+	const { text, commentIds, ...details } = signal?.kind === "value" ? signal.value : { text: "" };
+	// Marking from the durable signal repairs a crash between delivering the answer and recording the markers.
+	markCommentsSent(store, task.id, state.gateId, commentIds);
 	const gate = store.get("gate", state.gateId)!;
 	const now = gate.answeredAt ?? Date.now();
-	store.put("gate", { ...gate, status: "answered", answer: text, answeredAt: now });
+	store.put("gate", { ...gate, ...details, status: "answered", answer: text, answeredAt: now });
 	const waitMs = store.list("gate", task.id).reduce((sum, other) => (other.stageRunId === id && other.answeredAt ? sum + other.answeredAt - other.openedAt : sum), 0);
 	store.patch("stageRun", id, { waitMs, status: "working" });
 	refresh(store, task.id);
@@ -78,6 +81,6 @@ export async function answered(turn: Turn, state: At<"answered">) {
 	}
 	const failures = gate.name === "checks" ? `The checks said:\n\n${gate.context}\n\n` : "";
 	const guidance = choice === "retry" ? "Try again with a different approach." : `The person in charge says: ${text}`;
-	const note = `${failures}${guidance}\n\nContinue, then reply with your complete result.`;
+	const note = `${failures}${guidance}${reviewComments(details.feedback)}\n\nContinue, then reply with your complete result.`;
 	await go(turn, { ...base(state), phase: "work", stage: state.stage, attempt: state.attempt + 1, message: note });
 }

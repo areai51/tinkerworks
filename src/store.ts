@@ -1,9 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { UserError } from "./errors.ts";
 import type { SandboxRef } from "./sandbox/types.ts";
-import type { CheckResult, Factory, Finding, Gate, Proposal, Score, StageRun, Task } from "./contracts.ts";
+import type { Activity, CheckResult, Comment, Factory, Finding, Gate, Invite, Person, Point, Proposal, Score, Sketch, StageRun, Task, TaskMessage } from "./contracts.ts";
 
 /** What the UI and the improvement loop read. The harness's own SQLite file stays the source of truth for running work. */
 interface Kinds {
@@ -23,6 +24,16 @@ interface Kinds {
 	flag: { id: string; on: boolean };
 	/** Sandboxes to destroy: written before the attempt, so one that fails or is cut off is tried again at the next start. */
 	release: { id: string; ref: SandboxRef; done: boolean };
+	person: Person;
+	invite: Invite;
+	/** What a person's cookie or an invite link proves, by the hash of its secret. Owner credentials are bound to a hash of the server token. */
+	credential: { id: string; personId?: string; inviteId?: string; tokenHash?: string; createdAt: number };
+	activity: Activity;
+	comment: Comment;
+	message: TaskMessage;
+	/** Canvas position, by stage name. */
+	position: Point & { id: string };
+	sketch: Sketch;
 }
 
 /** `sandbox` and `bases` say how to take the work out of the machine once the task is over, whatever way it ended. */
@@ -46,7 +57,7 @@ type Row = { data: string };
 /** One record as it was written. The kind says what the record is. */
 export type Change = { [K in keyof Kinds]: { kind: K; record: Kinds[K] } }[keyof Kinds];
 
-export const newId = () => randomUUID().slice(0, 8);
+export const newId = () => randomBytes(8).toString("hex");
 
 export class Store {
 	#db: DatabaseSync;
@@ -72,13 +83,21 @@ export class Store {
 	put<K extends keyof Kinds>(kind: K, record: Kinds[K] & { id?: string }, id = record.id): Kinds[K] {
 		if (id === undefined) throw new Error(`${kind} record without an id`);
 		const taskId = "taskId" in record ? String(record.taskId) : null;
+		const existing = this.#db.prepare("SELECT task_id FROM records WHERE kind = ? AND id = ?").get(kind, id) as { task_id: string | null } | undefined;
+		if (existing && existing.task_id !== taskId) throw new UserError(409, "A record with this id belongs to another task. Try again.");
 		this.#db
 			.prepare(
-				"INSERT INTO records (kind, id, task_id, data) VALUES (?, ?, ?, ?) ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data",
+				"INSERT INTO records (kind, id, task_id, data) VALUES (?, ?, ?, ?) ON CONFLICT (kind, id) DO UPDATE SET data = excluded.data, task_id = excluded.task_id",
 			)
 			.run(kind, id, taskId, JSON.stringify(record, (_key, value) => (typeof value === "string" ? this.#redact(value) : value)));
 		for (const listener of this.#listeners) listener({ kind, record } as Change);
 		return record;
+	}
+
+	/** Adds a new record; an id that is already taken is refused, never silently replaced. */
+	create<K extends keyof Kinds>(kind: K, record: Kinds[K] & { id: string }): Kinds[K] {
+		if (this.get(kind, record.id)) throw new UserError(409, "That record already exists. Try again.");
+		return this.put(kind, record);
 	}
 
 	get<K extends keyof Kinds>(kind: K, id: string): Kinds[K] | undefined {
@@ -90,6 +109,13 @@ export class Store {
 	patch<K extends keyof Kinds>(kind: K, id: string, change: Partial<Kinds[K]>): Kinds[K] | undefined {
 		const current = this.get(kind, id);
 		return current && this.put(kind, { ...current, ...change }, id);
+	}
+
+	remove(kind: keyof Kinds, id: string): void {
+		const record = this.get(kind, id);
+		if (!record) return;
+		this.#db.prepare("DELETE FROM records WHERE kind = ? AND id = ?").run(kind, id);
+		for (const listener of this.#listeners) listener({ kind, record } as Change);
 	}
 
 	/** In creation order. */

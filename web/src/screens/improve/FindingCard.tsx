@@ -1,6 +1,7 @@
 import type { Finding, Proposal } from "../../../../src/contracts.ts";
 import { useAction } from "../../action.ts";
 import { ago, plural } from "../../format.ts";
+import { can } from "../../me.ts";
 import { href } from "../../router.ts";
 import { ActionButton, Disclosure, ErrorNote, Facts, Tag } from "../../ui.tsx";
 
@@ -52,14 +53,16 @@ export function FindingCard({ finding: f, proposal }: { finding: Finding; propos
 					</>
 				) : proposal ? (
 					<p className="hint">A check for this is in Proposed checks: {proposal.slug}.</p>
-				) : (
+				) : can("collaborator") ? (
 					<ActionButton action={action} name="propose" busy="Asking…" className="button primary" onClick={() => act("propose")}>
 						Draft a check →
 					</ActionButton>
+				) : null}
+				{can("collaborator") && (
+					<ActionButton action={action} name="dismiss" busy="Dismissing…" className="button" onClick={() => act("dismiss")}>
+						Dismiss
+					</ActionButton>
 				)}
-				<ActionButton action={action} name="dismiss" busy="Dismissing…" className="button" onClick={() => act("dismiss")}>
-					Dismiss
-				</ActionButton>
 			</div>
 			<ErrorNote error={action.error} />
 		</article>

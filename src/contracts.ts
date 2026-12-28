@@ -164,6 +164,8 @@ export interface FactoryIssue {
 	/** Path relative to the factory root. */
 	path: string;
 	message: string;
+	/** Stage it is about, when it is about one. Set by the blueprint editor's check. */
+	stage?: string;
 }
 
 export interface Factory {
@@ -201,6 +203,8 @@ export interface Task {
 	prompt: string;
 	/** "user" or "automation:<name>". */
 	source: string;
+	/** Who added it, for "user". Absent on tasks from before people had names. */
+	createdBy?: Author;
 	status: TaskStatus;
 	/** Stage to enter instead of the blueprint's start, for automations that name one. */
 	entryStage?: string;
@@ -292,6 +296,11 @@ export interface Gate {
 	context: string;
 	status: "open" | "answered" | "cancelled";
 	answer?: string;
+	/** Review comments sent along with the answer, as text for the workers of later stages. Never read as a choice. */
+	feedback?: string;
+	answeredBy?: Author;
+	/** GET /api/gates/:id/patch has the changes as they were when the question opened. */
+	hasPatch?: boolean;
 	openedAt: number;
 	answeredAt?: number;
 }
@@ -460,9 +469,200 @@ export interface SettingsView {
  * GET /api/events: server-sent events named "change" with this as data. Refetch what you show; it carries no content.
  */
 export interface ChangeEvent {
-	topic: "task" | "factory" | "improve";
-	/** Task id for "task". */
+	topic: "task" | "factory" | "improve" | "comment" | "canvas" | "people";
+	/** Task id for "task" and "comment". */
 	id?: string;
+}
+
+// ---------------------------------------------------------------- people
+
+/** Each role can do what the ones before it can. The table in src/server/access.ts says what that is. */
+export type Role = "viewer" | "reviewer" | "collaborator" | "owner";
+export type GuestRole = Exclude<Role, "owner">;
+
+/** Who did something. Kept with the thing, so it still reads right after the person is gone. The owner's id is "owner". */
+export interface Author {
+	id: string;
+	name: string;
+}
+
+export interface Me extends Author {
+	role: Role;
+	/** Invited to this one task only: nothing else of the factory exists for them. Never set for a collaborator or the owner. */
+	taskId?: string;
+}
+
+/** GET /api/session */
+export interface Session {
+	authenticated: boolean;
+	me?: Me;
+}
+
+export interface Person extends Author {
+	role: GuestRole;
+	taskId?: string;
+	createdAt: number;
+	lastSeenAt?: number;
+	/** Their sessions stopped working then. The record stays for the history. */
+	removedAt?: number;
+}
+
+/** A link that works once. The secret is only in the reply that made it; the server keeps a hash. */
+export interface Invite {
+	id: string;
+	role: GuestRole;
+	taskId?: string;
+	/** Signs this person in on another device instead of adding someone new. */
+	personId?: string;
+	createdAt: number;
+	expiresAt: number;
+	acceptedAt?: number;
+	acceptedBy?: Author;
+	revokedAt?: number;
+}
+
+/** What people did, newest first. `action` completes "<name> …", such as "answered a gate". */
+export interface Activity {
+	id: string;
+	at: number;
+	by: Author;
+	action: string;
+	/** What it was done to: a file, a task title, a person's name. */
+	subject?: string;
+	taskId?: string;
+}
+
+/** GET /api/people */
+export interface PeopleView {
+	/** Without removed ones. */
+	people: Person[];
+	/** Open ones only. */
+	invites: Invite[];
+	/** At most 100. */
+	activity: Activity[];
+}
+
+// ---------------------------------------------------------------- comments and conversation
+
+/** What a comment is about. `patch` is a gate id, or the task id for the task's final changes. */
+export type CommentAnchor =
+	| { kind: "task" }
+	| { kind: "output"; stageRunId: string; quote?: string }
+	| { kind: "diff"; patch: string; path: string; side: "old" | "new"; line: number; endLine?: number; quote?: string };
+
+export interface Comment {
+	id: string;
+	taskId: string;
+	by: Author;
+	body: string;
+	anchor: CommentAnchor;
+	createdAt: number;
+	resolvedAt?: number;
+	resolvedBy?: Author;
+	/** The gate whose answer carried it to the agent. */
+	sentWith?: string;
+}
+
+/** Something a person told a working agent. */
+export interface TaskMessage {
+	id: string;
+	taskId: string;
+	stageRunId: string;
+	by: Author;
+	text: string;
+	at: number;
+}
+
+/** GET /api/tasks/:id/discussion */
+export interface Discussion {
+	comments: Comment[];
+	messages: TaskMessage[];
+}
+
+/** GET /api/stage-runs/:id/trace, in time order. */
+export interface TraceItem {
+	id: string;
+	kind: "model" | "tool";
+	/** Model or tool name. */
+	name: string;
+	/** Tool arguments or the start of the reply, short. */
+	detail?: string;
+	startedAt: number;
+	/** Absent when the records do not say. */
+	durationMs?: number;
+	inputTokens?: number;
+	outputTokens?: number;
+	cachedTokens?: number;
+	costUsd?: number;
+	isError?: boolean;
+}
+
+// ---------------------------------------------------------------- blueprint editor
+
+/** `was`: its place among the same stage's routes when the draft began. Absent for a new route. */
+export interface RouteDraft extends Edge {
+	was?: number;
+}
+
+/** `was`: the name it had in the same stage when the draft began. Absent for a new gate. */
+export interface GateDraft extends GateSpec {
+	was?: string;
+}
+
+/** One stage as drawn. Everything of StageSpec, plus what it was when the draft began. */
+export interface StageDraft extends StageSpec {
+	/** Absent for a new stage. Differs from `name` after a rename. */
+	was?: string;
+	gates: GateDraft[];
+	to: RouteDraft[];
+	start?: RouteDraft[];
+}
+
+export interface BlueprintDraft {
+	/** Factory.revision the draft began from; another one now is a 409. */
+	revision: string;
+	start: RouteDraft[];
+	stages: StageDraft[];
+}
+
+/** POST /api/factory/blueprint/check. Writes nothing. */
+export interface BlueprintCheck {
+	issues: FactoryIssue[];
+	/** Files a save would write or remove. */
+	changes: { path: string; kind: "create" | "change" | "delete" }[];
+}
+
+// ---------------------------------------------------------------- canvas
+
+export interface Point {
+	x: number;
+	y: number;
+}
+
+export type SketchColor = "ink" | "gold" | "green" | "red" | "blue";
+
+export type Sketch = { id: string; by: Author; at: number; color: SketchColor } & (
+	| { kind: "stroke"; points: Point[] }
+	/** editedBy: who wrote the text as it is now, when that is not its author. */
+	| { kind: "note"; x: number; y: number; width: number; height: number; text: string; editedBy?: Author }
+);
+
+/** GET /api/canvas. Kept by the server and not in the factory's files: moving a box is not a change to the workflow. */
+export interface CanvasView {
+	/** By stage name, plus "start" and "end". Inside a scope, relative to it. Anything missing is laid out by the browser. */
+	positions: Record<string, Point>;
+	sketches: Sketch[];
+}
+
+/** One open page of someone. Sent whole as the "presence" event of GET /api/events whenever it changes. */
+export interface Presence {
+	/** Made up by the page, so two tabs of one person are two cursors. */
+	client: string;
+	by: Author;
+	/** "canvas" or "task:<id>". */
+	view: string;
+	/** In canvas coordinates. Absent when the pointer is elsewhere. */
+	cursor?: Point;
 }
 
 /*
@@ -482,6 +682,36 @@ export interface ChangeEvent {
  *   POST   /api/validators/:slug/mode    { mode: ValidatorMode }              -> Validator; a person's one-tap demotion
  *   POST   /api/line                     { paused: boolean }                  -> { paused: boolean }
  *
- * Every request except /api/session needs a session: POST /api/session { token } sets an HttpOnly cookie.
- * GET /api/session -> { authenticated: boolean }. 401 anywhere means "show the sign-in screen".
+ *   PUT    /api/factory/blueprint        BlueprintDraft                       -> FactoryView; 409, or 422 with issues
+ *   POST   /api/factory/blueprint/check  BlueprintDraft                       -> BlueprintCheck
+ *
+ *   POST   /api/invites                  { role, taskId?, personId? }         -> { invite: Invite, secret: string } (201)
+ *   DELETE /api/invites/:id                                                   -> { ok: true }
+ *   PATCH  /api/people/:id               { role }                             -> Person
+ *   DELETE /api/people/:id                                                    -> { ok: true }
+ *   POST   /api/join                     { secret, name? }                    -> Session, and sets the cookie. No session
+ *                                        needed. The page is #/join/<secret>
+ *   DELETE /api/session                                                       -> { ok: true }, signs out
+ *
+ *   POST   /api/tasks/:id/comments       { body, anchor: CommentAnchor }      -> Comment (201)
+ *   PATCH  /api/comments/:id             { body?, resolved?: boolean }        -> Comment; the text only by its author
+ *   DELETE /api/comments/:id                                                  -> { ok: true }; its author or the owner
+ *   POST   /api/gates/:id/answer         { answer, commentIds?: string[] }    -> Gate; sends those comments along
+ *   GET    /api/gates/:id/patch                                               -> text/x-patch
+ *   POST   /api/tasks/:id/message        { text, stageRunId? }                -> TaskMessage (201); 409 when no agent is
+ *                                        working, or several are and stageRunId does not say which
+ *
+ *   PUT    /api/canvas/positions         { positions: Record<string, Point | null> }  merges; null forgets -> CanvasView
+ *   POST   /api/canvas/sketches          Sketch without id, by and at         -> Sketch (201);
+ *                                        key?: sent again with the same key, a person's request gives the same sketch
+ *   PATCH  /api/canvas/sketches/:id      a note's x, y, width, height, text, color -> Sketch;
+ *                                        was?: the text it replaces, 409 when someone else wrote another since
+ *   DELETE /api/canvas/sketches/:id                                           -> { ok: true }; its author or a collaborator
+ *   POST   /api/canvas/sketches/task     { ids: string[], texts: Record<string, string>, prompt?: string } -> Task (201);
+ *                                        texts: each chosen note as the sender saw it, 409 when one changed since
+ *   POST   /api/presence                 { client, view, cursor? }            -> { ok: true }; again within 10 s, or it fades
+ *   DELETE /api/presence/:client                                              -> { ok: true }
+ *
+ * Every request except /api/session and /api/join needs a session: POST /api/session { token } signs the owner in.
+ * 401 anywhere means "show the sign-in screen"; 403 means the role does not allow it.
  */

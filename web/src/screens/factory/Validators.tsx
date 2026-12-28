@@ -1,7 +1,8 @@
 import type { Factory as FactoryModel, Validator, ValidatorMode } from "../../../../src/contracts.ts";
 import { useAction } from "../../action.ts";
 import { capitalize } from "../../format.ts";
-import { Code, Disclosure, Empty, ErrorNote, Facts, Icon } from "../../ui.tsx";
+import { can } from "../../me.ts";
+import { Code, Disclosure, Empty, ErrorNote, Facts, Icon, Status } from "../../ui.tsx";
 import { Sources } from "./Files.tsx";
 
 type Props = { factory: FactoryModel; files: string[] };
@@ -33,27 +34,38 @@ function ValidatorCard({ validator: v, files }: { validator: Validator; files: s
 		<article className="card">
 			<h2>{v.slug}</h2>
 			<p>{v.description}</p>
-			<div className="segmented" role="group" aria-label={`Mode of ${v.slug}`}>
-				{modes.map((mode) => (
-					<button
-						key={mode}
-						type="button"
-						aria-pressed={v.mode === mode}
-						disabled={action.busy !== undefined}
-						onClick={() => {
-							if (v.mode === mode) return;
-							void action.post(mode, `/api/validators/${encodeURIComponent(v.slug)}/mode`, { mode });
-						}}
-					>
-						<Icon name={mode} />
-						{capitalize(mode)}
-					</button>
-				))}
-			</div>
-			<p className="hint" aria-live="polite">
-				{action.busy ? "Changing…" : modeHelp[v.mode]}
-			</p>
-			<ErrorNote error={action.error} />
+			{can("collaborator") ? (
+				<>
+					<div className="segmented" role="group" aria-label={`Mode of ${v.slug}`}>
+						{modes.map((mode) => (
+							<button
+								key={mode}
+								type="button"
+								aria-pressed={v.mode === mode}
+								disabled={action.busy !== undefined}
+								onClick={() => {
+									if (v.mode === mode) return;
+									void action.post(mode, `/api/validators/${encodeURIComponent(v.slug)}/mode`, { mode });
+								}}
+							>
+								<Icon name={mode} />
+								{capitalize(mode)}
+							</button>
+						))}
+					</div>
+					<p className="hint" aria-live="polite">
+						{action.busy ? "Changing…" : modeHelp[v.mode]}
+					</p>
+					<ErrorNote error={action.error} />
+				</>
+			) : (
+				<>
+					<p className="meta">
+						<Status value={v.mode} label={capitalize(v.mode)} />
+					</p>
+					<p className="hint">{modeHelp[v.mode]}</p>
+				</>
+			)}
 			<Facts
 				facts={[
 					["Runs after", v.stages.join(", ")],

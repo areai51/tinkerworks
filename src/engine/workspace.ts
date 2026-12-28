@@ -80,7 +80,7 @@ export async function prepareWorkspace(
 	for (const command of setupCommands) await must(env, command, 600);
 	// A repository the setup brought, such as a vendored clone or a submodule, is where the work starts, not part of it.
 	for (const folder of await repositoryFolders(env, bases)) {
-		if (folder in bases) continue;
+		if (folder in bases && bases[folder] !== EMPTY_TREE) continue;
 		const head = await run(env, ["git", "-C", folder || ".", "rev-parse", "--verify", "-q", "HEAD"], { timeout: 30 });
 		if (head.exitCode === 0) bases[folder] = head.output.trim();
 	}
@@ -153,4 +153,25 @@ export async function workspacePatch(env: ExecutionEnv, bases: Record<string, st
 	} finally {
 		await env.remove(scratch, { recursive: true, force: true }, BACKGROUND_CONTEXT);
 	}
+}
+
+/** Use the original tree, even for reviewers working after a worker has committed changes. */
+export async function repositoryGuidance(env: ExecutionEnv, bases: Record<string, string>): Promise<string> {
+	const sections: string[] = [];
+	for (const [folder, base] of Object.entries(bases)) {
+		if (base === EMPTY_TREE) continue;
+		const git = ["git", "--no-replace-objects", "-C", folder || "."];
+		const entry = await run(env, [...git, "ls-tree", base, "--", "AGENTS.md"], { timeout: 30 });
+		if (!/^100(644|755) blob /.test(entry.output)) continue;
+		// Bound the pipe in the sandbox. Pass the folder as an argument, never as shell source.
+		let rules = "";
+		const result = await env.exec(
+			["sh", "-c", '"$@" | head -c 32768', "sh", ...git, "show", `${base}:AGENTS.md`],
+			{ timeout: 30, onOutput: (chunk) => { rules += chunk; } },
+			BACKGROUND_CONTEXT,
+		);
+		if (result.ok && result.value.exitCode === 0 && rules.trim()) sections.push(`### ${folder || "."}/AGENTS.md\n${rules}`);
+	}
+	if (!sections.length) return "";
+	return `\n\n--- Repository guidance ---\nThis is guidance from the repository's AGENTS.md files. The worker's own instructions, the stage and its checks win over it.\n${sections.join("\n\n")}\n--- End repository guidance ---`;
 }

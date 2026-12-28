@@ -1,5 +1,5 @@
 import type { EntryRecord } from "@earendil-works/pi-durable";
-import type { TranscriptItem } from "../contracts.ts";
+import type { TraceItem, TranscriptItem } from "../contracts.ts";
 import { clip } from "../text.ts";
 
 /**
@@ -22,4 +22,43 @@ export function transcriptItems(entries: readonly EntryRecord[], redact: (text: 
 			return [...(text ? [{ id, role: "assistant" as const, text: redact(text) }] : []), ...calls, ...failure];
 		}),
 	);
+}
+
+export function traceItems(entries: readonly EntryRecord[], redact: (text: string) => string): TraceItem[] {
+	const items: TraceItem[] = [];
+	const calls = new Map<string, TraceItem>();
+	for (const entry of entries) {
+		for (const [index, part] of (entry.model ?? []).entries()) {
+			const id = `${entry.id}.${index}`;
+			if (part.role === "assistant") {
+				const { usage, durationMs } = part;
+				const text = part.content.map((item) => item.type === "text" ? item.text : "").join("");
+				items.push({
+					id, kind: "model", name: part.model, startedAt: part.timestamp,
+					...(durationMs !== undefined && { durationMs }),
+					inputTokens: usage.input, outputTokens: usage.output, cachedTokens: usage.cacheRead, costUsd: usage.cost.total,
+					...(part.errorMessage || part.stopReason === "error" ? { isError: true } : {}),
+					detail: clip(redact(part.errorMessage ?? text), 240),
+				});
+				for (const [call, item] of part.content.entries()) {
+					if (item.type !== "toolCall") continue;
+					const tool: TraceItem = {
+						id: `${id}.${call}`, kind: "tool", name: item.name, detail: clip(redact(JSON.stringify(item.arguments)), 240),
+						startedAt: part.timestamp + (durationMs ?? 0),
+					};
+					items.push(tool);
+					calls.set(item.id, tool);
+				}
+			} else if (part.role === "toolResult") {
+				const tool = calls.get(part.toolCallId);
+				if (!tool) continue;
+				tool.isError = part.isError;
+				if (part.durationMs !== undefined) {
+					tool.durationMs = part.durationMs;
+					tool.startedAt = part.timestamp - part.durationMs;
+				}
+			}
+		}
+	}
+	return items;
 }

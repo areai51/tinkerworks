@@ -3,8 +3,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, rmdir, stat, symlink, writeFile, readlink, copyFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
-import type { FactoryFile, FactoryIssue, LoadResult } from "../contracts.ts";
+import type { Factory, FactoryFile, FactoryIssue, LoadResult } from "../contracts.ts";
 import { loadFactory } from "./load.ts";
+import { openSource } from "./source.ts";
 
 const MAX_BYTES = 1024 * 1024;
 
@@ -14,6 +15,8 @@ export interface FileChange {
 	content: string | null;
 	/** When given, the current sha256 must equal it; null means the file must not exist. */
 	baseHash?: string | null;
+	/** When given, the factory revision must still equal it when the write runs. */
+	baseRevision?: string;
 }
 
 export class ConflictError extends Error {
@@ -77,6 +80,14 @@ export async function readFactoryFile(root: string, path: string): Promise<Facto
 	const content = await readIfExists(join(real, path));
 	if (content === null) throw new BadPathError(`no such file: ${path}`);
 	return { path, content: content.toString("utf8"), hash: sha256(content) };
+}
+
+async function checkRevisions(root: string, changes: FileChange[]): Promise<void> {
+	const expected = new Set(changes.flatMap(({ baseRevision }) => (baseRevision === undefined ? [] : [baseRevision])));
+	if (!expected.size) return;
+	if (expected.size > 1) throw new BadPathError("changes expect different factory revisions");
+	const { revision } = await openSource(root);
+	if (!expected.has(revision)) throw new ConflictError("The factory changed since you started editing. Reload it and try again.");
 }
 
 async function checkHashes(root: string, changes: FileChange[]): Promise<void> {
@@ -161,7 +172,7 @@ async function apply(root: string, changes: FileChange[]): Promise<void> {
 
 const queues = new Map<string, Promise<unknown>>();
 
-export async function writeFactoryFiles(root: string, changes: FileChange[]): Promise<{ result: LoadResult }> {
+export async function writeFactoryFiles(root: string, changes: FileChange[], guard?: (factory: Factory) => void): Promise<{ result: LoadResult }> {
 	const real = await realpath(root);
 	const run = async (): Promise<{ result: LoadResult }> => {
 		const seen = new Set<string>();
@@ -176,6 +187,7 @@ export async function writeFactoryFiles(root: string, changes: FileChange[]): Pr
 			if (change.content !== null && Buffer.byteLength(change.content) > MAX_BYTES)
 				throw new BadPathError(`${change.path}: content is larger than 1 MB`);
 		}
+		await checkRevisions(real, changes);
 		await checkHashes(real, changes);
 
 		const scratch = await mkdtemp(join(tmpdir(), "tw-edit-"));
@@ -194,10 +206,12 @@ export async function writeFactoryFiles(root: string, changes: FileChange[]): Pr
 			}
 			const { factory, issues } = await loadFactory(scratch);
 			if (!factory) throw new InvalidFactoryError(issues);
+			guard?.(factory);
 		} finally {
 			await rm(scratch, { recursive: true, force: true });
 		}
 
+		await checkRevisions(real, changes);
 		await checkHashes(real, changes);
 		await apply(real, changes);
 		return { result: await loadFactory(root) };

@@ -2,7 +2,10 @@ import { watch } from "node:fs";
 import { chmod, mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { Models } from "@earendil-works/pi-ai";
-import type { ChangeEvent, Factory, LoadResult, SettingsView } from "../contracts.ts";
+import { isDeepStrictEqual } from "node:util";
+import { UserError } from "../errors.ts";
+import { recordActivity } from "./activity.ts";
+import type { ChangeEvent, Factory, LoadResult, Me, SettingsView } from "../contracts.ts";
 import { openEngine } from "../engine/engine.ts";
 import { buildModels } from "../engine/models.ts";
 import { type FileChange, readFactoryFile, writeFactoryFiles } from "../factory/files.ts";
@@ -11,6 +14,7 @@ import { createImprover } from "../improve/improve.ts";
 import { sandboxProviders } from "../sandbox/index.ts";
 import { Store } from "../store.ts";
 import { createAutomations } from "./automations.ts";
+import { createPresence } from "./presence.ts";
 import { createRedactor } from "./redact.ts";
 import { settingsView } from "./views.ts";
 
@@ -71,7 +75,22 @@ export async function openApp(options: { factoryRoot: string; dataDir: string; l
 		emit({ topic: "factory" });
 	};
 	const reload = async () => adopt(await loadFactory(factoryRoot));
-	const edit = async (changes: FileChange[]) => adopt((await writeFactoryFiles(factoryRoot, changes)).result);
+	const edit = async (changes: FileChange[], by?: Me) => {
+		const guard = (next: Factory) => {
+			if (!good || !isDeepStrictEqual(good.settings.providers, next.settings.providers) || !isDeepStrictEqual(good.runners, next.runners) || !isDeepStrictEqual(good.repositories, next.repositories))
+				throw new UserError(403, "Ask the owner to check the factory, repositories, providers and runners");
+			for (const name of new Set([...Object.keys(good.workers), ...Object.keys(next.workers)])) {
+				const before = good.workers[name];
+				const after = next.workers[name];
+				if (before?.runner !== after?.runner || !isDeepStrictEqual(before?.secrets ?? [], after?.secrets ?? []))
+					throw new UserError(403, "Only the owner can change worker secrets or runners");
+			}
+		};
+		const restricted = by?.role === "collaborator";
+		if (restricted && !good) throw new UserError(403, "Ask the owner to fix the factory first");
+		adopt((await writeFactoryFiles(factoryRoot, changes, restricted ? guard : undefined)).result);
+		if (by) recordActivity(store, by, "edited the factory", { subject: changes.map(({ path }) => path).join(", ") });
+	};
 
 	const improver = createImprover({
 		store,
@@ -88,7 +107,10 @@ export async function openApp(options: { factoryRoot: string; dataDir: string; l
 		if (kind === "finding" || kind === "proposal") emit({ topic: "improve" });
 		else if (kind === "task") emit({ topic: "task", id: record.id });
 		else if (kind === "flag") emit({ topic: "task" });
-		else if ("taskId" in record) emit({ topic: "task", id: record.taskId });
+		else if (kind === "comment" || kind === "message") emit({ topic: "comment", id: record.taskId });
+		else if (kind === "position" || kind === "sketch") emit({ topic: "canvas" });
+		else if (kind === "person" || kind === "invite" || kind === "activity") emit({ topic: "people" });
+		else if ("taskId" in record && record.taskId !== undefined) emit({ topic: "task", id: record.taskId });
 		if (kind === "task" && record.finishedAt !== undefined && !ended.has(record.id)) {
 			ended.add(record.id);
 			review();
@@ -108,6 +130,7 @@ export async function openApp(options: { factoryRoot: string; dataDir: string; l
 		timer = setTimeout(() => void reload().catch((error: unknown) => log(`[factory] ${String(error)}`)), 200);
 	});
 	let stopped = false;
+	const presence = createPresence();
 
 	return {
 		factoryRoot,
@@ -115,6 +138,7 @@ export async function openApp(options: { factoryRoot: string; dataDir: string; l
 		engine,
 		improver,
 		automations,
+		presence,
 		edit,
 		reload,
 		/** What is on disk now, with its problems. */
@@ -132,6 +156,7 @@ export async function openApp(options: { factoryRoot: string; dataDir: string; l
 		async close() {
 			stopped = true;
 			watcher.close();
+			presence.close();
 			clearTimeout(timer);
 			clearTimeout(reviewing);
 			automations.stop();

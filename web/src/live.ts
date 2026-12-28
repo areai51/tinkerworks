@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import type { ChangeEvent } from "../../src/contracts.ts";
+import type { ChangeEvent, Presence } from "../../src/contracts.ts";
 import { ApiError, api, errorText } from "./api.ts";
 
 /** A change from the server, or "all" after a reconnect, a return to the tab, or a write made here. */
@@ -29,8 +29,17 @@ export function useOnline() {
 	);
 }
 
+const watchers = new Set<(list: Presence[]) => void>();
+let presence: Presence[] = [];
+
+export function onPresence(listener: (list: Presence[]) => void): () => void {
+	watchers.add(listener);
+	listener(presence);
+	return () => watchers.delete(listener);
+}
+
 /** One EventSource for the signed-in app. Returns the function that closes it. */
-export function connectEvents(): () => void {
+export function connectEvents(checkSession: () => void): () => void {
 	let source: EventSource | undefined;
 	let timer: number | undefined;
 	let delay = 1000;
@@ -42,9 +51,23 @@ export function connectEvents(): () => void {
 		source.onopen = () => {
 			setOnline(true);
 			delay = 1000;
-			if (dropped) refreshAll();
+			if (dropped) {
+				checkSession();
+				refreshAll();
+			}
 			dropped = false;
 		};
+		source.addEventListener("presence", (message) => {
+			if (closed) return;
+			try {
+				const list: unknown = JSON.parse((message as MessageEvent<string>).data);
+				if (!Array.isArray(list)) return;
+				presence = list;
+			} catch {
+				return;
+			}
+			for (const watcher of watchers) watcher(presence);
+		});
 		source.addEventListener("change", (message) => {
 			let event: ChangeEvent;
 			try {
@@ -52,18 +75,14 @@ export function connectEvents(): () => void {
 			} catch {
 				return refreshAll();
 			}
+			if (event.topic === "people") checkSession();
 			for (const listener of listeners) listener(event);
 		});
 		source.onerror = () => {
 			dropped = true;
 			setOnline(false);
 			if (source?.readyState !== EventSource.CLOSED) return; // the browser retries by itself
-			// Refused outright: ask whether the session ended (a 401 elsewhere shows sign in), then try again.
-			api<{ authenticated: boolean }>("/api/session")
-				.then((s) => {
-					if (!s.authenticated) void api("/api/overview").catch(() => {});
-				})
-				.catch(() => {});
+			checkSession();
 			window.clearTimeout(timer);
 			timer = window.setTimeout(() => !closed && open(), delay);
 			delay = Math.min(delay * 2, 30_000);
@@ -71,6 +90,7 @@ export function connectEvents(): () => void {
 	};
 	const onVisible = () => {
 		if (document.visibilityState !== "visible") return;
+		checkSession();
 		refreshAll();
 		if (source?.readyState === EventSource.CLOSED) {
 			window.clearTimeout(timer);
@@ -96,7 +116,7 @@ interface Entry {
 	/** Sequence of the request that produced what is stored; older replies are dropped. */
 	applied: number;
 }
-const cache = new Map<string, Entry>();
+let cache = new Map<string, Entry>();
 let sequence = 0;
 
 export interface Resource<T> {
@@ -112,29 +132,30 @@ export interface Resource<T> {
  * Data stays mounted during refetches, so focus, scroll and typed text survive.
  */
 export function useResource<T>(path: string, topics: ChangeEvent["topic"][], id?: string): Resource<T> {
+	const entries = cache;
 	const [, render] = useState(0);
 	const key = topics.join();
 
 	const reload = useCallback(() => {
 		const mine = ++sequence;
 		const store = (next: Partial<Entry>) => {
-			const current = cache.get(path);
+			const current = entries.get(path);
 			if (current && current.applied > mine) return;
-			cache.set(path, { data: current?.data, ...next, applied: mine });
+			entries.set(path, { data: current?.data, ...next, applied: mine });
 			render((n) => n + 1);
 		};
 		api<T>(path).then(
 			(data) => store({ data, error: undefined }),
 			(error: unknown) => store({ error: error instanceof Error ? error : new Error(errorText(error)) }),
 		);
-	}, [path]);
+	}, [entries, path]);
 
 	useEffect(() => {
 		let timer: number | undefined;
 		const listener = (signal: Signal) => {
 			if (signal !== "all") {
 				if (!key.split(",").includes(signal.topic)) return;
-				if (id && signal.topic === "task" && signal.id && signal.id !== id) return;
+				if (id && (signal.topic === "task" || signal.topic === "comment") && signal.id && signal.id !== id) return;
 			}
 			// Throttle rather than debounce: a steady stream of events must not postpone the refetch for ever.
 			timer ??= window.setTimeout(() => {
@@ -152,16 +173,17 @@ export function useResource<T>(path: string, topics: ChangeEvent["topic"][], id?
 
 	const set = useCallback(
 		(data: T) => {
-			cache.set(path, { data, applied: ++sequence });
+			entries.set(path, { data, applied: ++sequence });
 			render((n) => n + 1);
 		},
-		[path],
+		[entries, path],
 	);
 
-	const entry = cache.get(path);
+	const entry = entries.get(path);
 	return { data: entry?.data as T | undefined, error: entry?.error, reload, set };
 }
 
 export function clearCache() {
-	cache.clear();
+	cache = new Map();
+	presence = [];
 }

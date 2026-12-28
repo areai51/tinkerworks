@@ -4,9 +4,14 @@ import { useAction } from "../action.ts";
 import { api } from "../api.ts";
 import { count, duration, money, when } from "../format.ts";
 import { GateCard, useGates } from "../GateCard.tsx";
+import { Here } from "./Here.tsx";
 import { refreshAll, useResource } from "../live.ts";
+import { can, getMe } from "../me.ts";
 import { href, navigate, useScrollRestore } from "../router.ts";
 import { ActionButton, Empty, ErrorNote, Loaded, LongText, Status } from "../ui.tsx";
+import { Conversation, useDiscussion } from "./review/Comments.tsx";
+import { DiffView } from "./review/DiffView.tsx";
+import { MessageAgent } from "./task/MessageAgent.tsx";
 import { Rail } from "./task/Rail.tsx";
 import { Scores } from "./task/Scores.tsx";
 import { Visit } from "./task/Visit.tsx";
@@ -29,9 +34,9 @@ export function TaskScreen({ id }: { id: string }) {
 	useScrollRestore(resource.data !== undefined);
 	return (
 		<>
-			<p className="crumb">
+			{!getMe()?.taskId && <p className="crumb">
 				<a href="#/">Back to Work</a>
-			</p>
+			</p>}
 			<Loaded resource={resource}>{(detail) => <Detail detail={detail} />}</Loaded>
 		</>
 	);
@@ -47,18 +52,18 @@ function Detail({ detail }: { detail: TaskDetail }) {
 	const taskScores = scores.filter((s) => !s.stageRunId);
 	const cards = gates.cards.filter((c) => c.gate.taskId === task.id);
 	const path = `/api/tasks/${encodeURIComponent(task.id)}`;
+	const discussion = useDiscussion(task.id);
+	const comments = discussion.data?.comments ?? [];
+	const latestGatePatch = [...detail.gates].filter((g) => g.hasPatch).sort((a, b) => b.openedAt - a.openedAt)[0];
+	const final = task.status === "done" || task.status === "failed";
+	const patchId = final && detail.hasPatch ? task.id : latestGatePatch?.id ?? (detail.hasPatch ? task.id : undefined);
 
 	return (
 		<>
 			<div className="page-head">
 				<h1>{task.title}</h1>
 				<div className="actions">
-					{detail.hasPatch && (
-						<a className="button primary" href={`${path}/patch`} download>
-							Download changes →
-						</a>
-					)}
-					{active(task.status) && (
+					{can("collaborator") && active(task.status) && (
 						<ActionButton
 							action={action}
 							name="cancel"
@@ -72,7 +77,7 @@ function Detail({ detail }: { detail: TaskDetail }) {
 							Cancel task
 						</ActionButton>
 					)}
-					{!active(task.status) && (
+					{can("collaborator") && !active(task.status) && (
 						<ActionButton
 							action={action}
 							name="retry"
@@ -105,14 +110,24 @@ function Detail({ detail }: { detail: TaskDetail }) {
 						: "Not started"}
 				</span>
 				<span>Added {when(task.createdAt)}</span>
-				<span>{task.source === "user" ? "Added by you" : task.source}</span>
+				<span>
+					{task.source === "user"
+						? `Added by ${task.createdBy?.name ?? "the owner"}`
+						: task.source}
+				</span>
 			</p>
+			<Here view={`task:${task.id}`} />
 
 			{stages.length > 0 && <Rail stages={stages} runs={runs} />}
 
-			{cards.map(({ gate, closed }) => (
-				<GateCard key={gate.id} gate={gate} closed={closed} onDismiss={() => gates.dismiss(gate.id)} />
-			))}
+			{cards.length > 0 && (
+				<section aria-labelledby="open-gate-heading">
+					<h2 id="open-gate-heading">Waiting on you</h2>
+					{cards.map(({ gate, closed }) => (
+						<GateCard key={gate.id} gate={gate} closed={closed} onDismiss={() => gates.dismiss(gate.id)} />
+					))}
+				</section>
+			)}
 
 			{task.result && (
 				<section className={`card ${task.status === "failed" ? "edge-bad" : ""}`}>
@@ -120,6 +135,16 @@ function Detail({ detail }: { detail: TaskDetail }) {
 					<LongText text={task.result} label={task.status === "failed" ? "Reason" : "Result"} />
 				</section>
 			)}
+			<section aria-labelledby="changes-heading">
+				<h2 id="changes-heading">Changes</h2>
+				{patchId ? (
+					<div className="card review-changes">
+						<DiffView taskId={task.id} patch={patchId} comments={comments} />
+					</div>
+				) : (
+					<Empty>No changes recorded yet.</Empty>
+				)}
+			</section>
 			<section className="card">
 				<h2>Prompt</h2>
 				<LongText text={task.prompt} label="Prompt" />
@@ -136,7 +161,7 @@ function Detail({ detail }: { detail: TaskDetail }) {
 				</section>
 			)}
 
-			<h2>Timeline</h2>
+			<h2>Results per stage</h2>
 			{runs.length === 0 ? (
 				<Empty>{task.status === "queued" ? "No stage has started yet." : "No stage ran."}</Empty>
 			) : (
@@ -151,10 +176,25 @@ function Detail({ detail }: { detail: TaskDetail }) {
 							checks={checks.filter((c) => c.stageRunId === run.id)}
 							scores={scores.filter((s) => s.stageRunId === run.id)}
 							gates={detail.gates.filter((g) => g.stageRunId === run.id && g.status !== "open")}
+							comments={comments.filter((c) => c.anchor.kind === "output" && c.anchor.stageRunId === run.id)}
 						/>
 					))}
 				</ol>
 			)}
+
+			<section aria-labelledby="conversation-heading">
+				<h2 id="conversation-heading">Conversation</h2>
+				<MessageAgent taskId={task.id} runs={runs} names={names} />
+				{discussion.error && !discussion.data && <ErrorNote error={discussion.error} retry={discussion.reload} />}
+				{discussion.data ? (
+					<Conversation discussion={discussion.data} taskId={task.id} names={names} />
+				) : (
+					!discussion.error && <p className="hint" role="status">Loading conversation…</p>
+				)}
+				{discussion.error && discussion.data && (
+					<ErrorNote error={`Showing older data. ${discussion.error.message}`} retry={discussion.reload} />
+				)}
+			</section>
 		</>
 	);
 }

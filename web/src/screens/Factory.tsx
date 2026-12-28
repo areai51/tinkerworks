@@ -2,7 +2,7 @@ import type { FactoryIssue, FactoryView } from "../../../src/contracts.ts";
 import { useResource } from "../live.ts";
 import { useRoute, useScrollRestore } from "../router.ts";
 import { Empty, Loaded } from "../ui.tsx";
-import { Blueprint } from "./factory/Blueprint.tsx";
+import { Canvas } from "./canvas/Canvas.tsx";
 import { Automations, Runners, Scorers, Workers } from "./factory/Components.tsx";
 import { Files } from "./factory/Files.tsx";
 import { IssueList } from "./factory/IssueList.tsx";
@@ -56,6 +56,7 @@ export function Factory() {
 function Part({ kind, view }: { kind: string; view: FactoryView }) {
 	if (kind === "issues") return <Issues issues={view.issues} />;
 	if (kind === "files") return <Files files={view.files} />;
+	if (kind === "blueprint") return <Canvas view={view} />;
 	const factory = view.factory;
 	if (!factory)
 		return (
@@ -80,7 +81,7 @@ function Part({ kind, view }: { kind: string; view: FactoryView }) {
 		case "validators":
 			return <Validators factory={factory} files={view.files} />;
 		default:
-			return <Blueprint factory={factory} />;
+			return <Canvas view={view} />;
 	}
 }
 

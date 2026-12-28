@@ -55,7 +55,9 @@ async function audit(page: Page, name: string) {
 		}
 		for (const element of document.querySelectorAll("button, select, input, textarea, nav a, a.button, summary")) {
 			const box = element.getBoundingClientRect();
-			if (seen(element) && !element.closest(".skip") && box.height < 43.5) list.push(`${Math.round(box.height)}px high: ${element.tagName} "${element.textContent!.trim().slice(0, 40)}"`);
+			// Line numbers in a diff are as high as their line of code, unless fingers press them.
+			const enough = element.matches(".review-number") && matchMedia("(pointer: fine)").matches ? 24 : 43.5;
+			if (seen(element) && !element.closest(".skip") && box.height < enough) list.push(`${Math.round(box.height)}px high: ${element.tagName} "${element.textContent!.trim().slice(0, 40)}"`);
 			if (/^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName) && seen(element) && Number.parseFloat(getComputedStyle(element).fontSize) < 16) list.push(`${element.tagName} text under 16px makes phones zoom`);
 		}
 		return [...new Set(list)];
@@ -116,8 +118,19 @@ try {
 	const mode = async () => (await call("GET", "/api/factory")).factory.validators["no-debug-print"]?.mode;
 	await until("the promotion", async () => (await mode()) === "blocking");
 
+	// People settings has something to show: a person, an open invite and the activity that got them there.
+	const invited = await call("POST", "/api/invites", { role: "reviewer" });
+	const joined = await fetch(`${address.url}/api/join`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ secret: invited.secret, name: "Rae" }),
+	});
+	assert.equal(joined.status, 200);
+	assert.equal((await joined.json()).me.name, "Rae");
+	assert.equal((await call("POST", "/api/invites", { role: "viewer", taskId: finished.id })).invite.role, "viewer");
+
 	// Every screen in both sizes and both colour schemes.
-	const views = { work: "", task: `tasks/${finished.id}`, factory: "factory", validators: "factory/validators", files: "factory/files", improve: "improve", settings: "settings" };
+	const views = { work: "", task: `tasks/${finished.id}`, factory: "factory", validators: "factory/validators", files: "factory/files", improve: "improve", settings: "settings", people: "settings/people" };
 	await Promise.all(
 		([["phone-dark", { ...PHONE, colorScheme: "dark" }], ["desk", DESK], ["desk-dark", { ...DESK, colorScheme: "dark" }], ["narrow", { ...PHONE, viewport: { width: 320, height: 640 } }]] as [string, BrowserContextOptions][]).map(async ([name, options]) => {
 			const page = await open(address.url, options, name);
@@ -127,6 +140,13 @@ try {
 				await page.locator("main h1").first().waitFor();
 				await audit(page, `${name}-${view}`);
 			}
+			await page.goto(`${address.url}/#/factory`);
+			await page.locator("main h1").first().waitFor();
+			await page.getByRole("button", { name: "Edit", exact: true }).click();
+			await page.locator(".canvas-palette").waitFor();
+			await page.locator('.react-flow__node[data-id="plan"]').click();
+			await page.locator(".canvas-inspector").waitFor();
+			await audit(page, `${name}-canvas-edit`);
 		}),
 	);
 	assert.deepEqual([...new Set(problems)], []);

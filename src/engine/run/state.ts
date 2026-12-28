@@ -1,5 +1,5 @@
 import { defineDoc, defineSignal, type TaskId, type TaskRuntime } from "@earendil-works/pi-durable";
-import { obj, str } from "@earendil-works/pi-schema";
+import { arr, obj, opt, str } from "@earendil-works/pi-schema";
 import type { SandboxRef } from "../../sandbox/types.ts";
 import type { Junction } from "../blueprint.ts";
 import type { Conflict, Fork } from "../branches.ts";
@@ -17,7 +17,11 @@ export const SeatDoc = defineDoc<Seat>({
 	initial: () => ({}),
 });
 
-export const GateAnswer = defineSignal({ name: "tw.gate-answer", version: 1, schema: obj({ text: str() }) });
+export const GateAnswer = defineSignal({
+	name: "tw.gate-answer",
+	version: 1,
+	schema: obj({ text: str(), feedback: opt(str()), answeredBy: opt(obj({ id: str(), name: str() })), commentIds: opt(arr(str())) }),
+});
 
 /** Between what the branches reported and what the worker of the parallel stage did about the merged result. */
 export const AFTER_MERGE = "\n\n### After merging\n";
