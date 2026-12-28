@@ -3,6 +3,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
 	configure,
 	type ConversationId,
+	ConversationIdle,
 	createRegistry,
 	defineExtension,
 	defineTool,
@@ -13,7 +14,7 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { CodingTools } from "@earendil-works/pi-durable/tools";
 import { obj, str } from "@earendil-works/pi-schema";
-import type { Gate, Runner, Task, TranscriptItem } from "../contracts.ts";
+import type { Author, Gate, Runner, Task, TaskMessage, TraceItem, TranscriptItem } from "../contracts.ts";
 import { message, UserError } from "../errors.ts";
 import type { SandboxRef } from "../sandbox/types.ts";
 import { newId, type RunRecord } from "../store.ts";
@@ -22,11 +23,11 @@ import { createHost, type EngineOptions } from "./host.ts";
 import { retire, strandUnmerged } from "./machine.ts";
 import { modelRef } from "./models.ts";
 import { replyOf } from "./replies.ts";
-import { close } from "./run/records.ts";
+import { close, markCommentsSent } from "./run/records.ts";
 import { GateAnswer, SeatDoc } from "./run/state.ts";
 import { defineRunTask } from "./run/task.ts";
 import { defineScoreTask } from "./score.ts";
-import { transcriptItems } from "./transcript.ts";
+import { traceItems, transcriptItems } from "./transcript.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -148,6 +149,74 @@ export async function openEngine(options: EngineOptions) {
 		if (kind === "task" && ["waiting", "done", "failed", "cancelled"].includes(record.status)) void pump();
 	});
 
+	const PENDING_MESSAGE = "message-pending:";
+	const pendingMessage = (id: string) => `${PENDING_MESSAGE}${id}`;
+	const idleMessage = () => new UserError(409, "No agent is working there right now. Wait for a worker to start");
+	const messageContent = (record: TaskMessage) => `Message from a person (${record.by.name}):\n${record.text}`;
+
+	/** Hands one stored message to the visit it names, under its stable request id, and checks that visit is still the one working. */
+	const deliverMessage = async (record: TaskMessage) => {
+		const idle = idleMessage();
+		const run = store.get("stageRun", record.stageRunId);
+		if (!run || run.taskId !== record.taskId || run.status !== "working" || run.conversationId === undefined) throw idle;
+		const conversationId = Number(run.conversationId) as ConversationId;
+		const conversation = await harness.conversation(conversationId, context);
+		if (!conversation) throw idle;
+		const submission = await conversation
+			.submit({ type: "input", content: messageContent(record), whenBusy: "steer", whenIdle: "reject", requestId: record.id }, context)
+			.catch((error: unknown) => {
+				if (error instanceof ConversationIdle) throw idle;
+				throw error;
+			});
+		// Another visit of the same worker shares the seat conversation; if this visit stopped, take the input back while it is still queued.
+		const now = store.get("stageRun", record.stageRunId);
+		if (!now || now.taskId !== record.taskId || now.status !== "working" || Number(now.conversationId) !== conversationId) {
+			if ((await submission.abort(context)) === "aborted") throw idle;
+		}
+	};
+
+	/** Finishes messages left pending by a stop: send again under the same id, or drop them when their visit is gone. */
+	const settleMessages = async () => {
+		for (const flag of store.list("flag")) {
+			if (!flag.id.startsWith(PENDING_MESSAGE)) continue;
+			const record = store.get("message", flag.id.slice(PENDING_MESSAGE.length));
+			if (!record) {
+				store.remove("flag", flag.id);
+				continue;
+			}
+			const run = store.get("stageRun", record.stageRunId);
+			const conversationId = run?.conversationId === undefined ? undefined : (Number(run.conversationId) as ConversationId);
+			const already = conversationId === undefined ? undefined : await harness.commit((tx) => tx.submissionByRequest(conversationId, record.id), context);
+			if (already) {
+				const working = run?.taskId === record.taskId && run.status === "working";
+				// Still queued: keep waiting while its visit works; otherwise take it back.
+				if (already.status === "queued" && working) continue;
+				// An entry means the agent was given it, even when its run ended before an answer.
+				const given =
+					already.status === "queued"
+						? (await harness.abortSubmission(already.id, context, conversationId)) !== "aborted"
+						: already.entry !== undefined;
+				if (!given) store.remove("message", record.id);
+				store.remove("flag", flag.id);
+				continue;
+			}
+			if (!run || run.taskId !== record.taskId || run.status !== "working") {
+				store.remove("message", record.id);
+				store.remove("flag", flag.id);
+				continue;
+			}
+			try {
+				await deliverMessage(record);
+				store.remove("flag", flag.id);
+			} catch (error) {
+				if (error instanceof UserError) {
+					store.remove("message", record.id);
+					store.remove("flag", flag.id);
+				} else options.log?.(`Could not settle message ${record.id}: ${message(error)}`);
+			}
+		}
+	};
+
 	/** After a restart: pair live durable tasks with their records, then carry on. */
 	const recover = async () => {
 		const live = await harness.commit(async (tx) => {
@@ -177,9 +246,20 @@ export async function openEngine(options: EngineOptions) {
 			if (!done) void host.release(ref).catch((error: unknown) => options.log?.(`Could not remove sandbox ${ref.id}: ${message(error)}`));
 		}
 		harness.resume();
+		await settleMessages();
 		await pump();
 	};
 	await recover();
+
+	const entriesFor = async (stageRunId: string) => {
+		const run = store.get("stageRun", stageRunId);
+		if (!run) throw new UserError(404, "There is no such stage visit");
+		if (run.conversationId === undefined) return [];
+		const conversation = await harness.conversation(Number(run.conversationId) as ConversationId, context);
+		if (!conversation) return [];
+		const page = await conversation.entries({ order: "descending" }, 400, undefined, context);
+		return [...page.items].reverse();
+	};
 
 	const taskOrThrow = (id: string): Task => {
 		const task = store.get("task", id);
@@ -188,7 +268,7 @@ export async function openEngine(options: EngineOptions) {
 	};
 
 	/** Queues a task on the factory as it is now. */
-	const create = (input: { title?: string; prompt: string; source?: string; entryStage?: string }): Task => {
+	const create = (input: { title?: string; prompt: string; source?: string; createdBy?: Author; entryStage?: string }): Task => {
 		const factory = options.factory();
 		if (!factory) throw new UserError(409, "The factory files have errors. Fix them before starting work.");
 		const prompt = input.prompt.trim();
@@ -200,6 +280,7 @@ export async function openEngine(options: EngineOptions) {
 			title,
 			prompt,
 			source: input.source ?? "user",
+			...(input.createdBy && { createdBy: { id: input.createdBy.id, name: input.createdBy.name } }),
 			...(input.entryStage !== undefined && { entryStage: input.entryStage }),
 			status: "queued",
 			factoryRevision: factory.revision,
@@ -239,18 +320,27 @@ export async function openEngine(options: EngineOptions) {
 			return create({ title: task.title, prompt: task.prompt, ...(task.entryStage !== undefined && { entryStage: task.entryStage }) });
 		},
 
-		async answer(gateId: string, text: string): Promise<Gate> {
+		async answer(gateId: string, text: string, extra: { by?: Author; feedback?: string; commentIds?: string[] } = {}): Promise<Gate> {
 			const gate = store.get("gate", gateId);
 			if (!gate) throw new UserError(404, "There is no such question");
 			if (gate.status !== "open") throw new UserError(409, "This was already answered");
 			if (!text.trim()) throw new UserError(400, "The answer is empty");
+			if (extra.commentIds !== undefined && !Array.isArray(extra.commentIds)) throw new UserError(400, "Send a list of comment ids");
+			const commentIds = Array.from(new Set(extra.commentIds ?? []));
+			if (commentIds.some((id) => typeof id !== "string" || !id.trim() || id.length > 256)) throw new UserError(400, "Send a list of comment ids");
 			const branch = store.get("stageRun", gate.stageRunId)?.branch;
 			const record = store.get("run", branch === undefined ? gate.taskId : `${gate.taskId}.${branch}`);
 			if (!record) throw new UserError(409, "The task is not running");
-			const result = await harness.signal(record.harnessTaskId as TaskId, GateAnswer, gateId, { text: text.trim() }, context);
+			const details = {
+				...(extra.by && { answeredBy: { id: extra.by.id, name: extra.by.name } }),
+				...(extra.feedback !== undefined && { feedback: extra.feedback }),
+			};
+			const result = await harness.signal(record.harnessTaskId as TaskId, GateAnswer, gateId, { text: text.trim(), ...details, ...(commentIds.length > 0 && { commentIds }) }, context);
 			if (result !== "delivered") throw new UserError(409, result === "duplicate" ? "This was already answered" : "The task no longer waits for this");
+			// Marking here keeps the comments from being offered again before the task wakes; recovery marks them from the signal too.
+			markCommentsSent(store, gate.taskId, gateId, commentIds);
 			// The durable task records the same; doing it here too keeps the question from showing until it wakes.
-			return store.put("gate", { ...gate, status: "answered", answer: text.trim(), answeredAt: Date.now() });
+			return store.put("gate", { ...gate, ...details, status: "answered", answer: text.trim(), answeredAt: Date.now() });
 		},
 
 		paused,
@@ -263,14 +353,38 @@ export async function openEngine(options: EngineOptions) {
 		pump,
 		readPatch: host.readPatch,
 
+		async message(taskId: string, text: string, by: Author, stageRunId?: string): Promise<TaskMessage> {
+			taskOrThrow(taskId);
+			if (!text.trim() || text.length > 8000) throw new UserError(400, "Write a message of 1 to 8000 characters");
+			const working = store.list("stageRun", taskId).filter((run) =>
+				run.status === "working" && run.conversationId !== undefined && (stageRunId === undefined || run.id === stageRunId),
+			);
+			if (working.length > 1) throw new UserError(409, "Several agents are working. Choose one to message");
+			const idle = idleMessage();
+			const run = working[0];
+			if (!run) throw idle;
+			const record: TaskMessage = { id: newId(), taskId, stageRunId: run.id, by: { id: by.id, name: by.name }, text, at: Date.now() };
+			// Store before submitting: the discussion record and its stable request id survive a stop; a failed send removes both.
+			// The pending mark comes first, so a stop between the writes leaves a flag to clear, never an unexamined message.
+			store.put("flag", { id: pendingMessage(record.id), on: true });
+			store.put("message", record);
+			try {
+				await deliverMessage(record);
+			} catch (error) {
+				store.remove("message", record.id);
+				store.remove("flag", pendingMessage(record.id));
+				throw error;
+			}
+			store.remove("flag", pendingMessage(record.id));
+			return record;
+		},
+
 		async transcript(stageRunId: string): Promise<TranscriptItem[]> {
-			const run = store.get("stageRun", stageRunId);
-			if (!run) throw new UserError(404, "There is no such stage visit");
-			if (run.conversationId === undefined) return [];
-			const conversation = await harness.conversation(Number(run.conversationId) as ConversationId, context);
-			if (!conversation) return [];
-			const page = await conversation.entries({ order: "descending" }, 400, undefined, context);
-			return transcriptItems([...page.items].reverse(), options.redact);
+			return transcriptItems(await entriesFor(stageRunId), options.redact);
+		},
+
+		async trace(stageRunId: string): Promise<TraceItem[]> {
+			return traceItems(await entriesFor(stageRunId), options.redact);
 		},
 
 		/** A sandbox apart from any task, gone when `use` is done. */

@@ -4,10 +4,34 @@ import { request } from "node:http";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { stringify } from "yaml";
-import { hookToken } from "../../src/server/http.ts";
+import { createAttempts, hookToken } from "../../src/server/http.ts";
 import { startApp, TOKEN } from "../support/app.ts";
 
 const quiet = () => "ok";
+
+/** Sends the last part of a JSON body after a short pause, so several requests can be in flight at once. */
+async function slowPost(url: string, path: string, payload: unknown) {
+	const target = new URL(url + path);
+	const body = JSON.stringify(payload);
+	return new Promise<{ status: number; data: { error?: string } }>((resolve, reject) => {
+		const req = request(
+			{
+				hostname: target.hostname, port: target.port, path: target.pathname, method: "POST",
+				headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+			},
+			(response) => {
+				let text = "";
+				response.on("data", (chunk) => {
+					text += chunk;
+				});
+				response.on("end", () => resolve({ status: response.statusCode!, data: JSON.parse(text) }));
+			},
+		);
+		req.on("error", reject);
+		req.write(body.slice(0, 8));
+		setTimeout(() => req.end(body.slice(8)), 100);
+	});
+}
 
 describe("http", { concurrency: true }, () => {
 	test("nothing works without a session, and other sites cannot use one", async (t) => {
@@ -25,12 +49,52 @@ describe("http", { concurrency: true }, () => {
 		assert.ok(!signIn.headers.get("set-cookie")!.includes(TOKEN));
 	});
 
-	test("wrong tokens are refused and slowed down", async (t) => {
+	test("wrong tokens are refused and slowed down before the token is looked at", async (t) => {
 		const { call } = await startApp(t, quiet);
 		const statuses = [];
 		for (let i = 0; i < 12; i++) statuses.push((await call("POST", "/api/session", { token: `guess${i}` }, {})).status);
 		assert.deepEqual([statuses[0], statuses[9], statuses[10], statuses[11]], [401, 401, 429, 429]);
-		assert.equal((await call("POST", "/api/session", { token: TOKEN }, {})).status, 200, "guessing locked the owner out");
+		assert.equal((await call("POST", "/api/session", { token: TOKEN }, {})).status, 429, "the attempt limit is checked before the secret");
+	});
+
+	test("concurrent sign-in guesses share the attempt limit", async (t) => {
+		const { url } = await startApp(t, quiet);
+		const responses = await Promise.all(Array.from({ length: 15 }, (_, i) => slowPost(url, "/api/session", { token: `guess${i}` })));
+		assert.deepEqual(responses.map((response) => response.status).sort(), [...Array(10).fill(401), ...Array(5).fill(429)]);
+		for (const response of responses) assert.equal(typeof response.data.error, "string");
+	});
+
+	test("concurrent join guesses share the attempt limit", async (t) => {
+		const { call, url } = await startApp(t, quiet);
+		const made = await call("POST", "/api/invites", { role: "viewer" });
+		const responses = await Promise.all(Array.from({ length: 15 }, (_, i) => slowPost(url, "/api/join", { secret: `wrong-${i}`, name: "Ada" })));
+		assert.deepEqual(responses.map((response) => response.status).sort(), [...Array(10).fill(401), ...Array(5).fill(429)]);
+		for (const response of responses) assert.equal(typeof response.data.error, "string");
+		const invites = (await call("GET", "/api/people")).data.invites;
+		assert.ok(invites.some((item: { id: string }) => item.id === made.data.invite.id), "a refused attempt consumed the invitation");
+	});
+
+	test("attempt limits are per caller address with a higher overall cap and erase old tries", (t) => {
+		t.mock.timers.enable({ apis: ["Date"] });
+		const attempts = createAttempts();
+		for (let i = 0; i < 10; i++) {
+			assert.equal(attempts.blocked("a"), false);
+			attempts.fail("a");
+		}
+		assert.equal(attempts.blocked("a"), true);
+		assert.equal(attempts.blocked("b"), false);
+		attempts.passed("a");
+		assert.equal(attempts.blocked("a"), false);
+		for (let i = 0; i < 10; i++) attempts.fail("a");
+		for (let n = 1; n < 9; n++) {
+			for (let i = 0; i < 10; i++) {
+				assert.equal(attempts.blocked(`n${n}`), false);
+				attempts.fail(`n${n}`);
+			}
+		}
+		assert.equal(attempts.blocked("fresh"), true, "the overall cap is higher but still stops everyone");
+		t.mock.timers.tick(60_001);
+		assert.equal(attempts.blocked("fresh"), false);
 	});
 
 	test("answers only to its own name", async (t) => {

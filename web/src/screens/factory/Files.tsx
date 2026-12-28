@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { plural } from "../../format.ts";
+import { can } from "../../me.ts";
 import { href, navigate } from "../../router.ts";
 import { Disclosure, Empty, Icon } from "../../ui.tsx";
 
@@ -11,10 +12,12 @@ export function Files({ files }: { files: string[] }) {
 			<div className="filter">
 				<label htmlFor="filter">Filter files</label>
 				<input id="filter" type="search" value={filter} onChange={(event) => setFilter(event.target.value)} />
-				<button type="button" className="button primary" onClick={() => navigate("#/factory/new")}>
-					<Icon name="plus" />
-					New file
-				</button>
+				{can("collaborator") && (
+					<button type="button" className="button primary" onClick={() => navigate("#/factory/new")}>
+						<Icon name="plus" />
+						New file
+					</button>
+				)}
 			</div>
 			{shown.length ? <FileList files={shown} /> : <Empty>{files.length ? "No file matches." : "No files."}</Empty>}
 		</>

@@ -10,3 +10,4 @@ Each runs with `npm run validate -- <name>` from the project root, prints `PASS`
 | [factory](factory.md) | core | The example factory loads without errors or warnings | proven 2026-12-24 | `src/factory/`, `factory/` |
 | [browser](browser.md) | feature | A person can run and steer the factory from phone and desktop | proven 2026-12-24 | `web/`, `src/server/`, `src/improve/` |
 | [recovery](recovery.md) | feature | A killed server carries on, also in the middle of parallel parts | proven 2026-12-24 | `src/engine/`, `src/store.ts`, `src/sandbox/` |
+| [together](together.md) | feature | Owner, reviewer, collaborator and one-task guest work together live on one canvas | proven 2026-12-28 | `web/`, `src/server/`, `src/factory/`, `validators/` |

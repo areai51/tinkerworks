@@ -67,6 +67,13 @@ export function useRoute(): { parts: string[]; query: URLSearchParams; hash: str
 	return { parts, query: new URLSearchParams(query), hash };
 }
 
+export function replaceRoute(to: string) {
+	history.replaceState(history.state, "", to);
+	current = location.hash;
+	pendingScroll = 0;
+	for (const listener of listeners) listener();
+}
+
 export function navigate(to: string) {
 	location.hash = to;
 }

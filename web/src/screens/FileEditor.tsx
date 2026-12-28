@@ -3,6 +3,7 @@ import type { FactoryFile, FactoryIssue } from "../../../src/contracts.ts";
 import { useAction } from "../action.ts";
 import { ApiError, api, errorText } from "../api.ts";
 import { refreshAll, useResource } from "../live.ts";
+import { can, onIdentityChange } from "../me.ts";
 import { href, navigate, useLeaveGuard, useScrollRestore } from "../router.ts";
 import { ErrorNote, LongText } from "../ui.tsx";
 import { IssueList } from "./factory/IssueList.tsx";
@@ -16,7 +17,15 @@ export function FileEditor({ path }: { path?: string }) {
 			<p className="crumb">
 				<a href="#/factory/files">Back to files</a>
 			</p>
-			{path === undefined ? <NewFile /> : <Existing path={path} />}
+			{path === undefined ? (
+				can("collaborator") ? (
+					<NewFile />
+				) : (
+					<p className="notice warn">Only collaborators can add files. You have read-only access to the factory files.</p>
+				)
+			) : (
+				<Existing path={path} />
+			)}
 		</>
 	);
 }
@@ -40,26 +49,29 @@ function Editor({
 	onChange,
 	onSave,
 	label,
+	readOnly,
 }: {
 	value: string;
 	onChange: (value: string) => void;
 	onSave: () => void;
 	label: string;
+	readOnly?: boolean;
 }) {
 	return (
 		<textarea
 			className="editor"
 			aria-label={label}
 			value={value}
+			readOnly={readOnly}
 			spellCheck={false}
 			autoCapitalize="off"
 			autoComplete="off"
 			autoCorrect="off"
-			onChange={(event) => onChange(event.target.value)}
+			onChange={(event) => !readOnly && onChange(event.target.value)}
 			onKeyDown={(event: KeyboardEvent) => {
 				if ((event.metaKey || event.ctrlKey) && event.key === "s") {
 					event.preventDefault();
-					onSave();
+					if (!readOnly) onSave();
 				}
 			}}
 		/>
@@ -76,6 +88,7 @@ function Existing({ path }: { path: string }) {
 	const [saved, setSaved] = useState(false);
 	const [failure, setFailure] = useState<unknown>();
 	const [busy, setBusy] = useState<"save" | "delete">();
+	const editable = can("collaborator");
 
 	const dirty = base !== undefined && text !== base.content;
 	const changed = base !== undefined && server !== undefined && server.hash !== base.hash;
@@ -103,7 +116,7 @@ function Existing({ path }: { path: string }) {
 	};
 
 	const save = async () => {
-		if (!base || !dirty || busy) return;
+		if (!base || !editable || !dirty || busy) return;
 		setBusy("save");
 		setFailure(undefined);
 		setSaved(false);
@@ -121,7 +134,7 @@ function Existing({ path }: { path: string }) {
 	};
 
 	const remove = async () => {
-		if (!base || busy || !window.confirm(`Delete ${path}?`)) return;
+		if (!base || !editable || busy || !window.confirm(`Delete ${path}?`)) return;
 		setBusy("delete");
 		setFailure(undefined);
 		try {
@@ -161,21 +174,23 @@ function Existing({ path }: { path: string }) {
 						<>
 							<p>The version on the server now:</p>
 							<LongText key={server.hash} text={server.content} mono label="Server version" />
-							<div className="actions">
-								<button type="button" className="button" onClick={() => adopt(server)}>
-									Reload and discard my text
-								</button>
-								<button
-									type="button"
-									className="button"
-									onClick={() => {
-										setBase(server);
-										setConflict(false);
-									}}
-								>
-									Keep my text, save over it next
-								</button>
-							</div>
+							{editable && (
+								<div className="actions">
+									<button type="button" className="button" onClick={() => adopt(server)}>
+										Reload and discard my text
+									</button>
+									<button
+										type="button"
+										className="button"
+										onClick={() => {
+											setBase(server);
+											setConflict(false);
+										}}
+									>
+										Keep my text, save over it next
+									</button>
+								</div>
+							)}
 						</>
 					) : (
 						<button type="button" className="button" onClick={resource.reload}>
@@ -187,23 +202,28 @@ function Existing({ path }: { path: string }) {
 			<Editor
 				label={`Contents of ${path}`}
 				value={text}
+				readOnly={!editable}
 				onChange={(value) => {
 					setText(value);
 					setSaved(false);
 				}}
 				onSave={() => void save()}
 			/>
-			<div className="actions editor-actions">
-				<button type="button" className="button primary" disabled={!dirty || busy !== undefined} onClick={() => void save()}>
-					{busy === "save" ? "Saving…" : "Save file →"}
-				</button>
-				<button type="button" className="button danger" disabled={busy !== undefined} onClick={() => void remove()}>
-					{busy === "delete" ? "Deleting…" : "Delete file"}
-				</button>
-				<span className="hint" role="status">
-					{dirty ? "Unsaved changes" : saved ? "Saved" : ""}
-				</span>
-			</div>
+			{editable ? (
+				<div className="actions editor-actions">
+					<button type="button" className="button primary" disabled={!dirty || busy !== undefined} onClick={() => void save()}>
+						{busy === "save" ? "Saving…" : "Save file →"}
+					</button>
+					<button type="button" className="button danger" disabled={busy !== undefined} onClick={() => void remove()}>
+						{busy === "delete" ? "Deleting…" : "Delete file"}
+					</button>
+					<span className="hint" role="status">
+						{dirty ? "Unsaved changes" : saved ? "Saved" : ""}
+					</span>
+				</div>
+			) : (
+				<p className="hint">Read-only: only collaborators can change factory files.</p>
+			)}
 			<Failure error={failure} />
 		</>
 	);
@@ -211,6 +231,10 @@ function Existing({ path }: { path: string }) {
 
 /** Kept if the session expires or the form is left by mistake. */
 const newDraft = { path: "", content: "" };
+onIdentityChange(() => {
+	newDraft.path = "";
+	newDraft.content = "";
+});
 
 function NewFile() {
 	const [path, setPath] = useState(newDraft.path);

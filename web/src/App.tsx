@@ -1,9 +1,12 @@
+import { useAction } from "./action.ts";
+import { can, forgetDrafts, getMe, setMe } from "./me.ts";
+import { Join } from "./screens/Join.tsx";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Overview } from "../../src/contracts.ts";
+import type { Me, Overview, Session } from "../../src/contracts.ts";
 import { api, setUnauthorizedHandler } from "./api.ts";
 import { dustFall } from "./dust.ts";
-import { clearCache, connectEvents, refreshAll, useOnline, useResource } from "./live.ts";
-import { useRoute } from "./router.ts";
+import { clearCache, connectEvents, useOnline, useResource } from "./live.ts";
+import { href, replaceRoute, useRoute } from "./router.ts";
 import { Factory } from "./screens/Factory.tsx";
 import { Improve } from "./screens/Improve.tsx";
 import { Settings } from "./screens/Settings.tsx";
@@ -14,44 +17,52 @@ import { Work } from "./screens/Work.tsx";
 import { ErrorNote, Icon, type IconName } from "./ui.tsx";
 
 export function App() {
-	const [authed, setAuthed] = useState<boolean>();
+	const [session, setSession] = useState<Session>();
 	const [error, setError] = useState<unknown>();
-	// Once signed in, the app stays mounted behind the sign-in screen so an expired session loses nothing typed.
-	const everAuthed = useRef(false);
-	if (authed) everAuthed.current = true;
-
-	const check = useCallback(() => {
+	const [expired, setExpired] = useState(false);
+	const request = useRef(0);
+	const route = useRoute();
+	const apply = useCallback((next: Session) => {
+		request.current++;
+		const before = getMe();
+		if (before?.id !== next.me?.id || before?.taskId !== next.me?.taskId || before?.role !== next.me?.role) clearCache();
+		if (before && !next.me) setExpired(true);
+		setMe(next.me);
+		setSession(next);
 		setError(undefined);
-		api<{ authenticated: boolean }>("/api/session").then((s) => setAuthed(s.authenticated), setError);
 	}, []);
-
+	const check = useCallback(() => {
+		const ticket = ++request.current;
+		api<Session>("/api/session").then(
+			(next) => { if (ticket === request.current) apply(next); },
+			(reason) => { if (ticket === request.current) setError(reason); },
+		);
+	}, [apply]);
 	useEffect(() => {
-		setUnauthorizedHandler(() => setAuthed(false));
+		setUnauthorizedHandler(check);
 		check();
+		return () => setUnauthorizedHandler(() => {});
 	}, [check]);
-
+	const me = session?.me;
 	useEffect(() => {
-		if (authed) return connectEvents();
-	}, [authed]);
+		if (me) return connectEvents(check);
+	}, [me?.id, me?.taskId, me?.role, check]);
 
-	if (authed === undefined)
-		return <main className="signin">{error ? <ErrorNote error={error} retry={check} /> : <p role="status">Loading…</p>}</main>;
+	const [section, id] = route.parts;
+	const joining = section === "join" && id;
+	useEffect(() => {
+		if (!joining && me?.taskId && (section !== "tasks" || id !== me.taskId)) replaceRoute(href.task(me.taskId));
+	}, [joining, section, id, me?.taskId]);
 
-	return (
-		<>
-			{!authed && (
-				<SignIn
-					expired={everAuthed.current}
-					onSignedIn={() => {
-						if (!everAuthed.current) clearCache();
-						setAuthed(true);
-						refreshAll();
-					}}
-				/>
-			)}
-			{everAuthed.current && <Shell hidden={!authed} />}
-		</>
-	);
+	if (!session) return <main className="signin">{error ? <ErrorNote error={error} retry={check} /> : <p role="status">Loading…</p>}</main>;
+	if (joining) return <Join key={id} secret={joining} device={route.query.get("device") === "1"} me={me} onJoined={apply} />;
+	if (!me) return <SignIn onSignedIn={apply} expired={expired} />;
+	return <Shell key={me.id + ":" + me.role} me={me} onSignedOut={() => {
+		apply({ authenticated: false });
+		forgetDrafts();
+		setExpired(false);
+		replaceRoute("#/");
+	}} />;
 }
 
 const tabs: { to: string; key: string; label: string; icon: IconName }[] = [
@@ -61,21 +72,23 @@ const tabs: { to: string; key: string; label: string; icon: IconName }[] = [
 	{ to: "#/settings", key: "settings", label: "Settings", icon: "settings" },
 ];
 
-function Shell({ hidden }: { hidden: boolean }) {
+function Shell({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
 	const route = useRoute();
 	const overview = useResource<Overview>("/api/overview", ["task", "factory", "improve"]);
 	const online = useOnline();
+	const logout = useAction();
 	const [section = "work", id, sub, runId] = route.parts;
 	const active = section === "tasks" ? "work" : section;
 	const gates = overview.data?.openGates.length ?? 0;
 	const findings = overview.data?.openFindings ?? 0;
 
 	let screen;
-	if (section === "tasks" && id && sub === "visits" && runId) screen = <Transcript key={runId} taskId={id} runId={runId} />;
+	if (me.taskId && (section !== "tasks" || id !== me.taskId)) screen = <TaskScreen key={me.taskId} id={me.taskId} />;
+	else if (section === "tasks" && id && sub === "visits" && runId) screen = <Transcript key={runId} taskId={id} runId={runId} />;
 	else if (section === "tasks" && id) screen = <TaskScreen key={id} id={id} />;
 	else if (section === "factory") screen = <Factory />;
 	else if (section === "improve") screen = <Improve />;
-	else if (section === "settings") screen = <Settings />;
+	else if (section === "settings" && can("owner")) screen = <Settings />;
 	else screen = <Work overview={overview} />;
 
 	useEffect(() => {
@@ -94,7 +107,7 @@ function Shell({ hidden }: { hidden: boolean }) {
 	}, [tasks]);
 
 	return (
-		<div className="shell" hidden={hidden}>
+		<div className={me.taskId ? "shell scoped" : "shell"}>
 			<a
 				className="skip"
 				href="#main"
@@ -106,7 +119,7 @@ function Shell({ hidden }: { hidden: boolean }) {
 				Skip to content
 			</a>
 			<header className="topbar">
-				<a className="brand" href="#/">
+				<a className="brand" href={me.taskId ? href.task(me.taskId) : "#/"}>
 					<svg className={tasks?.some((t) => t.status === "running") ? "turning" : undefined} viewBox="0 0 24 24" aria-hidden="true">
 						<path d="M12 2.5a9.5 9.5 0 1 0 .01 0M12 5.5a6.5 6.5 0 1 0 .01 0M12 10.5a1.5 1.5 0 1 0 .01 0M12 2.5v8M12 13.5v8M2.5 12h8M13.5 12h8M5.3 5.3l5.6 5.6M13.1 13.1l5.6 5.6M18.7 5.3l-5.6 5.6M10.9 13.1l-5.6 5.6" />
 					</svg>
@@ -116,15 +129,26 @@ function Shell({ hidden }: { hidden: boolean }) {
 					<span className="line-state warn" role="status">
 						<Icon name="waiting" /> Reconnecting
 					</span>
-				) : overview.data ? (
+				) : !me.taskId && overview.data ? (
 					<span className={`line-state ${overview.data.paused ? "warn" : ""}`}>
 						<Icon name={overview.data.paused ? "stop" : "play"} />
 						{overview.data.paused ? "Line stopped" : "Line on"}
 					</span>
 				) : null}
+				<div className="account">
+					<span className="account-name">{me.name}</span>
+					<span className="account-role">{me.role}</span>
+					<button className="button account-signout" type="button" disabled={!!logout.busy} onClick={() =>
+						void logout.run("logout", async () => {
+							await api("/api/session", "DELETE");
+							onSignedOut();
+						})
+					}>Sign out</button>
+				</div>
 			</header>
-			<nav className="nav" aria-label="Main">
-				{tabs.map((tab) => {
+			<ErrorNote error={logout.error} />
+			{!me.taskId && <nav className="nav" aria-label="Main">
+				{tabs.filter((tab) => tab.key !== "settings" || can("owner")).map((tab) => {
 					const badge = tab.key === "work" ? gates : tab.key === "improve" ? findings : 0;
 					return (
 						<a key={tab.key} href={tab.to} aria-current={active === tab.key ? "page" : undefined}>
@@ -139,7 +163,7 @@ function Shell({ hidden }: { hidden: boolean }) {
 						</a>
 					);
 				})}
-			</nav>
+			</nav>}
 			<main id="main" tabIndex={-1}>
 				{screen}
 			</main>

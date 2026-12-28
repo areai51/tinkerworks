@@ -1,28 +1,28 @@
 /** What the API answers with, put together from the records and the factory. */
 import type { Models } from "@earendil-works/pi-ai";
-import type { Factory, Overview, SandboxProviderName, SettingsView, Task, TaskDetail, TaskStatus } from "../contracts.ts";
+import type { Factory, Me, Overview, SandboxProviderName, SettingsView, Task, TaskDetail, TaskStatus } from "../contracts.ts";
 import { modelRef } from "../engine/models.ts";
 import type { sandboxProviders } from "../sandbox/index.ts";
 import type { Store } from "../store.ts";
 import type { App } from "./app.ts";
 
-export function overview(app: App): Overview {
+export function overview(app: App, me: Me): Overview {
 	const { store, engine } = app;
 	const loaded = app.loaded();
 	const factory = loaded.factory ?? app.good();
-	const tasks = store.list("task");
+	const tasks = me.taskId === undefined ? store.list("task") : [store.get("task", me.taskId)].filter((task) => task !== undefined);
 	const counts: Record<TaskStatus, number> = { queued: 0, running: 0, waiting: 0, done: 0, failed: 0, cancelled: 0 };
 	for (const task of tasks) counts[task.status]++;
 	return {
 		name: factory?.name ?? "TinkerWorks",
 		...(factory?.description && { description: factory.description }),
 		healthy: loaded.factory !== undefined,
-		issues: loaded.issues,
+		issues: me.taskId === undefined && me.role !== "viewer" ? loaded.issues : [],
 		paused: engine.paused(),
 		counts,
-		openGates: store.list("gate").filter((gate) => gate.status === "open"),
+		openGates: store.list("gate", me.taskId).filter((gate) => gate.status === "open"),
 		tasks: tasks.reverse().slice(0, 50),
-		openFindings: store.list("finding").filter((finding) => finding.status === "open").length,
+		openFindings: me.taskId !== undefined ? 0 : store.list("finding").filter((finding) => finding.status === "open").length,
 	};
 }
 

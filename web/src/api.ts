@@ -1,4 +1,5 @@
 import type { FactoryIssue } from "../../src/contracts.ts";
+import { workingAs } from "./me.ts";
 
 export class ApiError extends Error {
 	status: number;
@@ -18,10 +19,12 @@ export function setUnauthorizedHandler(handler: () => void) {
 /** The one way the UI talks to the server. Status 0 means the server could not be reached. */
 export async function api<T>(path: string, method = "GET", body?: unknown): Promise<T> {
 	let response: Response;
+	// Tabs share one session cookie. The server refuses a request made for someone who is no longer signed in.
+	const person = workingAs();
 	try {
 		response = await fetch(path, {
 			method,
-			headers: body === undefined ? undefined : { "content-type": "application/json" },
+			headers: { ...(person && { "x-person": person }), ...(body !== undefined && { "content-type": "application/json" }) },
 			body: body === undefined ? undefined : JSON.stringify(body),
 		});
 	} catch {

@@ -1,3 +1,4 @@
+import { People } from "./people/People.tsx";
 import type { SettingsView } from "../../../src/contracts.ts";
 import { useResource } from "../live.ts";
 import { useScrollRestore } from "../router.ts";
@@ -13,9 +14,11 @@ export function Settings() {
 			<div className="page-head">
 				<h1>Settings</h1>
 			</div>
-			<Loaded resource={resource}>
-				{(data) => (
-					<div className="cards">
+			<div className="cards settings-cards">
+				<People />
+				<Loaded resource={resource}>
+					{(data) => (
+						<>
 						<section className="card">
 							<h2>Model providers</h2>
 							{data.modelProviders.length === 0 && <Empty>No model providers.</Empty>}
@@ -68,9 +71,10 @@ export function Settings() {
 								<code>{data.factoryRoot}</code>
 							</p>
 						</section>
-					</div>
-				)}
-			</Loaded>
+						</>
+					)}
+				</Loaded>
+			</div>
 		</>
 	);
 }

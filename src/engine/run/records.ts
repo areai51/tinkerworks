@@ -46,6 +46,14 @@ export const enter = (store: Store, input: Input, visit: number, stage: StageSpe
 	refresh(store, input.taskId);
 };
 
+/** Marks the comments an answer carried as sent with its gate; doing it again changes nothing. */
+export const markCommentsSent = (store: Store, taskId: string, gateId: string, commentIds: string[] | undefined) => {
+	for (const id of new Set(commentIds ?? [])) {
+		const comment = store.get("comment", id);
+		if (comment && comment.taskId === taskId && comment.sentWith === undefined) store.patch("comment", id, { sentWith: gateId });
+	}
+};
+
 export const cancelOpen = (store: Store, gates: Gate[]) => {
 	for (const gate of gates) if (gate.status === "open") store.put("gate", { ...gate, status: "cancelled" });
 };

@@ -5,10 +5,15 @@ import { api } from "../api.ts";
 import { ago, money, plural } from "../format.ts";
 import { GateCard, useGates } from "../GateCard.tsx";
 import { type Resource, refreshAll } from "../live.ts";
+import { can, onIdentityChange } from "../me.ts";
 import { href, navigate, useScrollRestore } from "../router.ts";
 import { Empty, ErrorNote, Icon, Loaded, Sheet, Status } from "../ui.tsx";
 
 const draft = { title: "", prompt: "" };
+onIdentityChange(() => {
+	draft.title = "";
+	draft.prompt = "";
+});
 
 export function Work({ overview }: { overview: Resource<Overview> }) {
 	useScrollRestore(overview.data !== undefined);
@@ -34,23 +39,25 @@ function Board({ data }: { data: Overview }) {
 		<>
 			<div className="page-head">
 				<h1>Work</h1>
-				<div className="actions">
-					<button
-						type="button"
-						className="button"
-						disabled={line.busy !== undefined}
-						onClick={() =>
-							void line.post("line", "/api/line", { paused: !data.paused })
-						}
-					>
-						<Icon name={data.paused ? "play" : "stop"} />
-						{data.paused ? "Resume the line" : "Stop the line"}
-					</button>
-					<button type="button" className="button primary" onClick={() => setAdding(true)}>
-						<Icon name="plus" />
-						New task
-					</button>
-				</div>
+				{can("collaborator") && (
+					<div className="actions">
+						<button
+							type="button"
+							className="button"
+							disabled={line.busy !== undefined}
+							onClick={() =>
+								void line.post("line", "/api/line", { paused: !data.paused })
+							}
+						>
+							<Icon name={data.paused ? "play" : "stop"} />
+							{data.paused ? "Resume the line" : "Stop the line"}
+						</button>
+						<button type="button" className="button primary" onClick={() => setAdding(true)}>
+							<Icon name="plus" />
+							New task
+						</button>
+					</div>
+				)}
 			</div>
 			<ErrorNote error={line.error} />
 
@@ -110,7 +117,7 @@ function Board({ data }: { data: Overview }) {
 						title="Recent"
 						total={data.counts.done + data.counts.failed + data.counts.cancelled}
 						tasks={recent}
-						empty="No finished tasks yet. Add one with New task."
+						empty={can("collaborator") ? "No finished tasks yet. Add one with New task." : "No finished tasks yet."}
 					/>
 				</div>
 			</div>

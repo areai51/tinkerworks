@@ -1,9 +1,10 @@
+import type { Session } from "../../../src/contracts.ts";
 import { useState } from "react";
 import { useAction } from "../action.ts";
 import { ApiError, api } from "../api.ts";
 import { ErrorNote } from "../ui.tsx";
 
-export function SignIn({ onSignedIn, expired }: { onSignedIn: () => void; expired: boolean }) {
+export function SignIn({ onSignedIn, expired }: { onSignedIn: (session: Session) => void; expired: boolean }) {
 	const [token, setToken] = useState("");
 	const { busy, error, run } = useAction();
 	return (
@@ -16,14 +17,14 @@ export function SignIn({ onSignedIn, expired }: { onSignedIn: () => void; expire
 						try {
 							await api("/api/session", "POST", { token: token.trim() });
 						} catch (failure) {
-							if (failure instanceof ApiError && (failure.status === 401 || failure.status === 403))
+							if (failure instanceof ApiError && failure.status === 401)
 								throw new Error("That token was not accepted.");
 							throw failure;
 						}
 						// A server may answer 200 with authenticated: false, so ask.
-						const session = await api<{ authenticated: boolean }>("/api/session");
+						const session = await api<Session>("/api/session");
 						if (!session.authenticated) throw new Error("That token was not accepted.");
-						onSignedIn();
+						onSignedIn(session);
 					});
 				}}
 			>

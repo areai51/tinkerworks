@@ -14,6 +14,7 @@ const all: Record<string, string[][]> = {
 	factory: [[node, "src/cli.ts", "check"]],
 	browser: [[node, "validators/browser.ts"]],
 	recovery: [[node, "validators/recovery.ts"]],
+	together: [[node, "validators/together.ts"]],
 };
 
 function execute([command, ...args]: string[]): Promise<{ ok: boolean; output: string }> {

@@ -1,7 +1,8 @@
-import type { CheckResult, Gate, Score, StageRun } from "../../../../src/contracts.ts";
+import type { CheckResult, Comment, Gate, Score, StageRun } from "../../../../src/contracts.ts";
 import { duration, money, when } from "../../format.ts";
 import { href } from "../../router.ts";
 import { Code, Disclosure, Facts, LongText, Status } from "../../ui.tsx";
+import { Output } from "../review/Comments.tsx";
 import { Scores } from "./Scores.tsx";
 
 export function Visit({
@@ -12,6 +13,7 @@ export function Visit({
 	checks,
 	scores,
 	gates,
+	comments,
 }: {
 	run: StageRun;
 	name: string;
@@ -20,6 +22,7 @@ export function Visit({
 	checks: CheckResult[];
 	scores: Score[];
 	gates: Gate[];
+	comments: Comment[];
 }) {
 	const elapsed = (run.finishedAt ?? now) - run.startedAt;
 	return (
@@ -41,7 +44,7 @@ export function Visit({
 					["Cost", money(run.costUsd)],
 				]}
 			/>
-			{run.output && <LongText text={run.output} label="Output" />}
+			{run.output && <Output run={run} name={name} comments={comments} />}
 			{checks.length > 0 && (
 				<>
 					<h4>Checks</h4>
@@ -73,9 +76,12 @@ export function Visit({
 				<div key={gate.id} className="answered">
 					<p className="meta">
 						<strong>Gate: {gate.name}</strong>
-						{gate.status === "cancelled" ? "Cancelled without an answer" : `Answered ${gate.answeredAt ? when(gate.answeredAt) : ""}`}
+						{gate.status === "cancelled"
+							? "Cancelled without an answer"
+							: `Answered ${gate.answeredAt ? when(gate.answeredAt) : ""}${gate.answeredBy ? ` by ${gate.answeredBy.name}` : ""}`}
 					</p>
 					{gate.answer && <LongText text={gate.answer} label="Answer" />}
+					{gate.feedback && <LongText text={gate.feedback} label="Comments sent along" />}
 				</div>
 			))}
 			{(next || run.nextReason) && (
