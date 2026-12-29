@@ -2,6 +2,7 @@
   "name": "tinkerworks",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "A software factory one person can run: factory-as-code, durable agents, cloud sandboxes, and checks that improve themselves.",
   "type": "module",
   "engines": {

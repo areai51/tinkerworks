@@ -127,3 +127,7 @@ npm run dev:web       # web app with hot reload, next to a running server
 | `src/server/`, `web/` | HTTP API and the web app |
 
 [docs/recommendations.md](docs/recommendations.md) compares similar projects and lists what to build next.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
