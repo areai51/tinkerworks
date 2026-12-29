@@ -1,4 +1,4 @@
-/** Pixie dust: gold motes thrown by a button press, and a fall of them when a task is done. Decoration only. */
+/** Pixie dust: meadow pollen and fireflies thrown by a button press, and a fall of them when a task is done. Decoration only. */
 interface Mote {
 	x: number;
 	y: number;
@@ -12,9 +12,9 @@ interface Mote {
 	phase: number;
 }
 
-// Gilt, lamplight and a little mill-stream water; deeper on parchment, where pale gold would vanish.
-const onDark = ["#f6cf5f", "#e9ab2e", "#fff0b8", "#d9822b", "#f6cf5f", "#6fd0e0"];
-const onLight = ["#d18a0f", "#e8a21c", "#a9660b", "#c4650f", "#e8a21c", "#1a8ba1"];
+// Lime and clover, with a little sky and sun; deeper greens on pale paper so they do not vanish.
+const onDark = ["#c8f53c", "#9ed45a", "#fff0b8", "#6fc7e8", "#e6dd63"];
+const onLight = ["#4f7a24", "#6e922f", "#9a8a16", "#2d8fa8", "#7aa83a"];
 const dark = window.matchMedia("(prefers-color-scheme: dark)");
 const MAX = 400;
 const still = window.matchMedia("(prefers-reduced-motion: reduce)");
