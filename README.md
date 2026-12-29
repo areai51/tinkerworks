@@ -2,6 +2,10 @@
 
 Run a whole software factory by yourself. You write down who works in it, how work flows and what "good" means. Agents do the work in a sandbox, checks and reviews send it back until it holds up, and you answer the few questions that need a person, from your phone if you like. The factory watches its own reviews, delays and rework, and writes new checks to fix what it finds.
 
+[![Watch the TinkerWorks demo on YouTube](docs/demo-video.jpg)](https://youtu.be/4YDt_ARspFg)
+
+[Watch the demo on YouTube](https://youtu.be/4YDt_ARspFg) (4:42): the live blueprint, the workers, the self-improving loop and inviting people in. The app is real; the model's replies are scripted.
+
 - **Everything is a file.** Workers, stages, gates, runners, scorers and schedules follow the [Open Factory Spec](https://github.com/warpdotdev/open-factory-spec) 0.2.0.
 - **Nothing gets lost.** Agents run on [Pi Durable](https://github.com/earendil-works/pi/tree/main/packages/durable). Kill the server in the middle of a stage and it carries on where it was.
 - **Any model.** Every provider Pi supports, plus your own OpenAI- or Anthropic-compatible endpoint.
@@ -123,3 +127,7 @@ npm run dev:web       # web app with hot reload, next to a running server
 | `src/server/`, `web/` | HTTP API and the web app |
 
 [docs/recommendations.md](docs/recommendations.md) compares similar projects and lists what to build next.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

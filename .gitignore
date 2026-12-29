@@ -5,3 +5,8 @@ dist/
 validators/evidence/
 notes.md
 .xsquad/runs/
+.vercel
+/demo/
+tasks.md
+PRODUCT.md
+.DS_STORE

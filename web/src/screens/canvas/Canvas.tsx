@@ -376,7 +376,11 @@ function CanvasScreen({ view, factory }: { view: FactoryView; factory: Factory }
 	nodesRef.current = nodes;
 	const [edges, setEdges, onEdgesChange] = useEdgesState<Wire>(layout.edges);
 	useEffect(() => {
-		setNodes(layout.nodes);
+		// Keep each box's measured size: without it React Flow forgets where the handles are and drops the lines.
+		setNodes((current) => {
+			const measured = new Map(current.map((node) => [node.id, node.measured]));
+			return layout.nodes.map((node) => ({ ...node, measured: measured.get(node.id) }));
+		});
 		setEdges(layout.edges);
 	}, [layout, setNodes, setEdges]);
 

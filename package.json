@@ -2,6 +2,7 @@
   "name": "tinkerworks",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "A software factory one person can run: factory-as-code, durable agents, cloud sandboxes, and checks that improve themselves.",
   "type": "module",
   "engines": {
@@ -29,7 +30,8 @@
   },
   "devDependencies": {
     "@dagrejs/dagre": "^3.1.5",
-    "@fontsource-variable/roboto": "^5.3.1",
+    "@fontsource-variable/geist": "^6.0.1",
+    "@fontsource-variable/geist-mono": "^6.0.1",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",

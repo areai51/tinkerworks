@@ -54,7 +54,7 @@ export function App() {
 		if (!joining && me?.taskId && (section !== "tasks" || id !== me.taskId)) replaceRoute(href.task(me.taskId));
 	}, [joining, section, id, me?.taskId]);
 
-	if (!session) return <main className="signin">{error ? <ErrorNote error={error} retry={check} /> : <p role="status">Loading…</p>}</main>;
+	if (!session) return <Splash error={error} onRetry={check} />;
 	if (joining) return <Join key={id} secret={joining} device={route.query.get("device") === "1"} me={me} onJoined={apply} />;
 	if (!me) return <SignIn onSignedIn={apply} expired={expired} />;
 	return <Shell key={me.id + ":" + me.role} me={me} onSignedOut={() => {
@@ -63,6 +63,29 @@ export function App() {
 		setExpired(false);
 		replaceRoute("#/");
 	}} />;
+}
+
+function Splash({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+	return (
+		<main className="splash">
+			<div className="splash-card">
+				<h1 className="splash-word">TinkerWorks</h1>
+				<p className="splash-line">A software factory, well tended.</p>
+				{error ? (
+					<ErrorNote error={error} retry={onRetry} />
+				) : (
+					<p className="splash-status" role="status">
+						<span className="splash-dots" aria-hidden="true">
+							<i />
+							<i />
+							<i />
+						</span>
+						Loading…
+					</p>
+				)}
+			</div>
+		</main>
+	);
 }
 
 const tabs: { to: string; key: string; label: string; icon: IconName }[] = [
@@ -120,51 +143,55 @@ function Shell({ me, onSignedOut }: { me: Me; onSignedOut: () => void }) {
 			</a>
 			<header className="topbar">
 				<a className="brand" href={me.taskId ? href.task(me.taskId) : "#/"}>
-					<svg className={tasks?.some((t) => t.status === "running") ? "turning" : undefined} viewBox="0 0 24 24" aria-hidden="true">
-						<path d="M12 2.5a9.5 9.5 0 1 0 .01 0M12 5.5a6.5 6.5 0 1 0 .01 0M12 10.5a1.5 1.5 0 1 0 .01 0M12 2.5v8M12 13.5v8M2.5 12h8M13.5 12h8M5.3 5.3l5.6 5.6M13.1 13.1l5.6 5.6M18.7 5.3l-5.6 5.6M10.9 13.1l-5.6 5.6" />
-					</svg>
-					<span>{overview.data?.name ?? "TinkerWorks"}</span>
+					<span className={tasks?.some((t) => t.status === "running") ? "brand-mark turning" : "brand-mark"} aria-hidden="true">
+						<img src="/logo-mark.png" alt="" width={180} height={261} />
+					</span>
+					<span className="brand-name">{overview.data?.name ?? "TinkerWorks"}</span>
 				</a>
-				{!online ? (
-					<span className="line-state warn" role="status">
-						<Icon name="waiting" /> Reconnecting
-					</span>
-				) : !me.taskId && overview.data ? (
-					<span className={`line-state ${overview.data.paused ? "warn" : ""}`}>
-						<Icon name={overview.data.paused ? "stop" : "play"} />
-						{overview.data.paused ? "Line stopped" : "Line on"}
-					</span>
-				) : null}
-				<div className="account">
-					<span className="account-name">{me.name}</span>
-					<span className="account-role">{me.role}</span>
-					<button className="button account-signout" type="button" disabled={!!logout.busy} onClick={() =>
-						void logout.run("logout", async () => {
-							await api("/api/session", "DELETE");
-							onSignedOut();
-						})
-					}>Sign out</button>
+				{!me.taskId && (
+					<nav className="nav" aria-label="Main">
+						{tabs.filter((tab) => tab.key !== "settings" || can("owner")).map((tab) => {
+							const badge = tab.key === "work" ? gates : tab.key === "improve" ? findings : 0;
+							return (
+								<a key={tab.key} href={tab.to} aria-current={active === tab.key ? "page" : undefined}>
+									<Icon name={tab.icon} />
+									<span>{tab.label}</span>
+									{badge > 0 && (
+										<span className="badge">
+											{badge}
+											<span className="sr-only">{tab.key === "work" ? " open gates" : " open findings"}</span>
+										</span>
+									)}
+								</a>
+							);
+						})}
+					</nav>
+				)}
+				<div className="topbar-end">
+					{!online ? (
+						<span className="line-state warn" role="status">
+							<Icon name="waiting" /> Reconnecting
+						</span>
+					) : !me.taskId && overview.data ? (
+						<span className={`line-state ${overview.data.paused ? "warn" : ""}`}>
+							<Icon name={overview.data.paused ? "stop" : "play"} />
+							{overview.data.paused ? "Line stopped" : "Line on"}
+						</span>
+					) : null}
+					<div className="account">
+						<span className="account-name">{me.name}</span>
+						<span className="account-role">{me.role}</span>
+						<button className="button account-signout" type="button" disabled={!!logout.busy} onClick={() =>
+							void logout.run("logout", async () => {
+								await api("/api/session", "DELETE");
+								onSignedOut();
+							})
+						}>Sign out</button>
+					</div>
 				</div>
 			</header>
-			<ErrorNote error={logout.error} />
-			{!me.taskId && <nav className="nav" aria-label="Main">
-				{tabs.filter((tab) => tab.key !== "settings" || can("owner")).map((tab) => {
-					const badge = tab.key === "work" ? gates : tab.key === "improve" ? findings : 0;
-					return (
-						<a key={tab.key} href={tab.to} aria-current={active === tab.key ? "page" : undefined}>
-							<Icon name={tab.icon} />
-							<span>{tab.label}</span>
-							{badge > 0 && (
-								<span className="badge">
-									{badge}
-									<span className="sr-only">{tab.key === "work" ? " open gates" : " open findings"}</span>
-								</span>
-							)}
-						</a>
-					);
-				})}
-			</nav>}
 			<main id="main" tabIndex={-1}>
+				<ErrorNote error={logout.error} />
 				{screen}
 			</main>
 			<p className="sr-only" aria-live="polite">
